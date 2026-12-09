@@ -140,8 +140,10 @@ Summary rules:
 | Plan review (timeline rules, timezone, JSON schema, open questions) | ✅ done 2026-12-09 |
 | 1. Scaffold | ✅ done 2026-12-09 |
 | 2. Decoder and legend | ✅ done 2026-12-09 |
-| 3. Tests | 🟡 fixtures saved; tests not written |
+| 3. Tests | ✅ done 2026-12-09 (53 tests) |
 | 4–8 | ⏳ open |
+
+Run the tests with `.venv/bin/python -m unittest discover -s tests` (stdlib `unittest`, no dev dependencies).
 
 Notes from step 1:
 - Python 3.12 is pinned with `mise.toml`. Dev setup: `mise exec -- python3 -m venv .venv && .venv/bin/pip install -e .`; the `schiffts` command is then `.venv/bin/schiffts`.
@@ -156,13 +158,18 @@ Notes from step 2:
 ## Implementation steps
 1. ✅ **Scaffold:** `pyproject.toml` (setuptools, `requires-python >= 3.11`, no dependencies), `src/schiffts/` with `__init__.py`, `__main__.py` and a placeholder `cli.py` (`--version` only), `tests/fixtures/`, stub `README.md`, `.gitignore`, `git init`.
 2. ✅ **Decoder and legend:** `decode.py` / `legend.py`, following the site's renderer (modes A/B), with a bounding box per ring, `ffffff` as dry, the forecast colours, and type-frame coverage.
-3. **Tests for the decoder:** fixtures are saved in `tests/fixtures/` (captured 2026-12-09 in rain: 3 radar frames, 4 forecast frames, snow / snowrain / freezing-rain frames, `animation.json`). Still to do: write `tests/test_decode.py` and `tests/test_legend.py`, assert known points (wet, dry, inside a hole, forecast colours, one snow/type frame). Add a hidden `--dump-frames DIR` option so fixtures can be captured whenever there's weather.
+3. ✅ **Tests:** `tests/` with `framekit.py`, a helper that builds synthetic frames in the chain-code format.
+   - `test_decode.py`: the ring formula, modes A/B, hole colours, level vs file order, errors, the grid bounds check, `covered_at`, and `rasterize` vs `color_at`.
+   - `test_fixtures.py`: format canaries on the real frames (they all decode, use the known grid, have no unknown colours, and type frames carry one type colour), plus a snapshot of town values.
+   - `test_legend.py`, `test_geo.py` (swisstopo reference point), and `test_animate.py` (frame selection, layout, timeline).
+   - Mutation check: making white "wet", giving holes their own colour, or drawing in file order each makes tests fail.
+   - The hidden `--dump-frames DIR` option moves to step 7, since it needs the CLI.
 4. **Data access:** `source_web.py` with a 15 s timeout and 2 retries.
    - Cache in `~/.cache/schiffts/`: radar frames and forecast frames (under `version__…`) are immutable (cache forever, prune after 2 days); the frame list and versions expire after 2–5 min.
    - Only fetch frames inside the requested window.
 5. **Geo and config:** geocode (geo.admin.ch, first result, error if nothing found; always print the resolved label); WGS84 → LV03 with the swisstopo approximation; check the point lies inside the grid. TOML read (`tomllib`) and a minimal writer for the fixed keys that escapes `"` and `\` in strings.
 6. **Summary:** start/end/peak, the precipitation-type flags, and the edge cases (rain at the end of the window, gaps between frames, measured/forecast overlap, no measurement in the window). Follow the timeline rules above.
-7. **CLI:** options and output as above, `--json`, `--short`; exit codes (0 = ok, 1 = data error, 2 = usage error).
+7. **CLI:** options and output as above, `--json`, `--short`, hidden `--dump-frames DIR` (saves the fetched frames as new fixtures); exit codes (0 = ok, 1 = data error, 2 = usage error).
    - `--json` schema (keep stable): `{place: {name, lat, lon}, generated_at, now: {as_of, wet, min, max}, summary, frames: [{t, kind, min, max, type}]}`, with times in ISO 8601 and `min`/`max` in mm/h (`null` when dry).
 8. **Cleanup:** ~~remove the prototype~~ (done early); write a README with usage and the "unofficial source" disclaimer.
 

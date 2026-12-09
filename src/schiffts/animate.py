@@ -164,7 +164,7 @@ def legend_line() -> str:
 def timeline(pics: list[dict], idx: int, width: int) -> str:
     """One mark per frame, scaled to width: measured ─, forecast ┄, current ●."""
     n = len(pics)
-    width = max(10, min(width, n))
+    width = max(1, min(width, n))
     out = []
     for k in range(width):
         i = min(n - 1, k * n // width)
