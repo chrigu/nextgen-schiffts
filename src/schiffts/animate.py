@@ -4,29 +4,25 @@ Side project next to the main CLI. Draws MeteoSwiss radar measurements followed 
 the INCA forecast over Switzerland, two map pixels per character cell (`▀` with
 24-bit foreground/background colours). Needs a terminal with true colour support.
 
-Fetching is a minimal stand-in until `source_web.py` (step 4 of PLAN.md) exists.
+Data comes from `source_web.WebSource`, so frames are cached on disk.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
+import os
 import shutil
 import sys
 import time
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
 from schiffts import __version__
-from schiffts.decode import DecodeError, Frame
 from schiffts.geo import wgs84_to_lv03_km
 from schiffts.legend import BANDS, band_for, is_dry
+from schiffts.source_web import WORKERS, Picture, SourceError, WebSource, select_window
 
-BASE = "https://www.meteoschweiz.admin.ch"
-UA = {"User-Agent": f"schiffts/{__version__}"}
 TZ = ZoneInfo("Europe/Zurich")
 
 # Map view in LV03 km: Switzerland plus a small margin.
@@ -42,32 +38,6 @@ PALETTE = {
 BACKGROUND = "22272e"
 LABEL_FG = "e6edf3"
 PLACE_FG = "ff3b6b"
-
-
-# --- data ---------------------------------------------------------------------
-def fetch_json(path: str, retries: int = 2):
-    url = path if path.startswith("http") else BASE + path
-    for attempt in range(retries + 1):
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=15) as r:
-                return json.load(r)
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-            if attempt == retries:
-                raise
-            time.sleep(1 + attempt)
-
-
-def select_pictures(pictures: list[dict], now: float, past_h: float, hours_h: float) -> list[dict]:
-    """Measurements in [now - past, now], then forecasts after the latest measurement
-    up to now + hours. The latest measurement is always included."""
-    meas = sorted((p for p in pictures if p["data_type"] == "measurement"), key=lambda p: p["timestamp"])
-    fc = sorted((p for p in pictures if p["data_type"] == "forecast"), key=lambda p: p["timestamp"])
-    if not meas and not fc:
-        return []
-    last = meas[-1]["timestamp"] if meas else now
-    chosen = [p for p in meas if p["timestamp"] >= now - past_h * 3600] or meas[-1:]
-    chosen += [p for p in fc if last < p["timestamp"] <= now + hours_h * 3600]
-    return chosen
 
 
 # --- rendering ----------------------------------------------------------------
@@ -161,7 +131,7 @@ def legend_line() -> str:
     return "  ".join(parts) + "  mm/h"
 
 
-def timeline(pics: list[dict], idx: int, width: int) -> str:
+def timeline(pics: list[Picture], idx: int, width: int) -> str:
     """One mark per frame, scaled to width: measured ─, forecast ┄, current ●."""
     n = len(pics)
     width = max(1, min(width, n))
@@ -172,15 +142,15 @@ def timeline(pics: list[dict], idx: int, width: int) -> str:
         if here:
             out.append("\x1b[1m●\x1b[22m")
         else:
-            out.append("─" if pics[i]["data_type"] == "measurement" else "┄")
+            out.append("─" if pics[i].kind == "measurement" else "┄")
     return "".join(out)
 
 
-def header(pic: dict, now: float, here: str | None, place_name: str | None) -> str:
-    t = dt.datetime.fromtimestamp(pic["timestamp"], TZ)
-    mins = round((pic["timestamp"] - now) / 60)
+def header(pic: Picture, now: float, here: str | None, place_name: str | None) -> str:
+    t = dt.datetime.fromtimestamp(pic.timestamp, TZ)
+    mins = round((pic.timestamp - now) / 60)
     rel = f"{'+' if mins >= 0 else '−'}{abs(mins) // 60}:{abs(mins) % 60:02d}"
-    kind = "measured" if pic["data_type"] == "measurement" else "forecast"
+    kind = "measured" if pic.kind == "measurement" else "forecast"
     color = "\x1b[36m" if kind == "measured" else "\x1b[33m"
     s = f"\x1b[1m{t:%a %d.%m. %H:%M}\x1b[22m  {color}{kind:<8}{RESET}  ({rel} h)"
     if place_name is not None:
@@ -219,27 +189,27 @@ def main(argv=None) -> int:
         x, y = wgs84_to_lv03_km(args.lat, args.lon)
         place = (args.name, x, y)
 
+    source = WebSource()
     try:
-        version = fetch_json("/product/output/versions.json")["precipitation/animation"]
-        anim = fetch_json(f"/product/output/precipitation/animation/version__{version}/de/animation.json")
-        pictures = anim["map_images"][0]["pictures"]
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, IndexError, TypeError) as e:
-        print(f"schiffts-radar: could not load the MeteoSwiss frame list: {e}", file=sys.stderr)
+        pictures = source.pictures()
+        cities = source.cities()
+    except SourceError as e:
+        print(f"schiffts-radar: {e}", file=sys.stderr)
         return 1
 
     now = time.time()
     animate = not args.once and sys.stdout.isatty()
-    pics = select_pictures(pictures, now, args.past, args.hours) if animate else \
-        select_pictures(pictures, now, 0, 0)[:1]
+    pics = select_window(pictures, now, args.past, args.hours) if animate else \
+        select_window(pictures, now, 0, 0)[:1]
     if not pics:
         print("schiffts-radar: no frames available", file=sys.stderr)
         return 1
 
     done = 0
 
-    def load(pic):
+    def load(pic: Picture):
         nonlocal done
-        frame = Frame.from_json(fetch_json(pic["radar_url"]))
+        frame = source.frame(pic.rain_url)
         raster = frame.rasterize(VIEW_X0, VIEW_Y1, layout.step, layout.w, layout.h)
         here = None
         if place and frame.grid.contains(place[1], place[2]):
@@ -251,15 +221,17 @@ def main(argv=None) -> int:
         return [[display_color(c) for c in row] for row in raster], here
 
     try:
-        with ThreadPoolExecutor(8) as ex:
+        with ThreadPoolExecutor(WORKERS) as ex:
             loaded = list(ex.map(load, pics))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, DecodeError) as e:
-        print(f"\nschiffts-radar: could not load a frame: {e}", file=sys.stderr)
+    except SourceError as e:
+        print(f"\nschiffts-radar: {e}", file=sys.stderr)
         return 1
     if sys.stderr.isatty():
         print("\r\x1b[K", end="", file=sys.stderr)
+    for warning in source.warnings:
+        print(f"schiffts-radar: warning: {warning}", file=sys.stderr)
 
-    labels = {} if args.no_labels else place_labels(layout, anim.get("cities") or [], place)
+    labels = {} if args.no_labels else place_labels(layout, cities, place)
     if place and layout.cell(place[1], place[2]) is None:
         print(f"note: {place[0]} is outside the map view", file=sys.stderr)
     maps = [render_map(px, labels) for px, _ in loaded]
@@ -272,7 +244,10 @@ def main(argv=None) -> int:
         return "\n".join([head, bar, *maps[i], footer])
 
     if not animate:
-        print(screen(0))
+        try:
+            print(screen(0), flush=True)
+        except BrokenPipeError:  # e.g. piped into `head`
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
 
     out = sys.stdout
@@ -284,7 +259,7 @@ def main(argv=None) -> int:
                 out.write("\x1b[H" + screen(i).replace("\n", "\x1b[K\n") + "\x1b[K")
                 out.flush()
                 if i + 1 < len(pics):
-                    gap_min = (pics[i + 1]["timestamp"] - pics[i]["timestamp"]) / 60
+                    gap_min = (pics[i + 1].timestamp - pics[i].timestamp) / 60
                     time.sleep(min(1.0, max(0.05, gap_min / args.speed)))
             time.sleep(1.5)
             loop += 1

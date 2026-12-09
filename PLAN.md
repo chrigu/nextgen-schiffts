@@ -24,9 +24,10 @@
    - `radar_url`; forecast frames also have `snow_url`, `snowrain_url`, `freezingrain_url`
 3. Frames:
    - Measurement: `/product/output/radar/rzc/radar_rzc.YYYYMMDD_HHMM.json` (every 5 min, ~6 h back)
-   - Forecast: `/product/output/inca/precipitation/rate/version__…/rate_YYYYMMDD_HHMM.json` (10 min, then hourly, ~30 h ahead)
+   - Forecast: `/product/output/inca/precipitation/rate/version__…/rate_YYYYMMDD_HHMM.json` (every 5 min for ~6 h, then every 10 min, ~28 h ahead; checked 2026-12-09)
    - Times in file names are **UTC**.
-4. Fetch `/de/animation.json` (what the prototype used); check whether `/en/` exists. The frame URLs are the same in both.
+4. `/en/animation.json` is used. It exists, and `de`/`en`/`fr` list identical frame URLs; only labels like `timepoint` differ (checked 2026-12-09).
+5. Server cache headers: `versions.json` has `max-age=60`, frames `max-age=86400`. `animation.json` lives under `version__…`, so it never changes.
 
 ### Frame format
 - `coords`: LV03 grid in km (the file says `system: "LV95"`, but the values are LV03 km), `x_min=255.5 … x_max=964.5` (710 cells), `y_min=-159.5 … y_max=479.5` (640 cells).
@@ -123,8 +124,8 @@ Dry. Rain expected from 20:30 until 21:10, peak 1–2 mm/h.
 Timeline rules:
 - **Merging:** use measurements up to the latest measured timestamp; drop forecast frames at or before it.
 - **Latest measurement:** always fetch the newest measured frame, even with `--past 0`. "Now" is based on it, and it can be 5–10 min old, so show its time ("as of 19:40").
-- **Rows:** one row per frame. Measured rows are thinned to 10 min for display; forecast rows keep their native step (10 min, later hourly).
-- **Precision:** an end or start time that comes from hourly frames is given as "around HH:MM".
+- **Rows:** one row per frame. Both measured and forecast rows come every 5 min near now; show every second row (10 min) by default. Forecasts beyond ~6 h come every 10 min.
+- **Precision:** start and end times are accurate to the frame step (5–10 min), so plain "HH:MM" is fine; "around" is only for the stop time when rain is still falling at the window's end.
 - **Outside the grid:** if the point is outside `coords`, exit with code 1 and a clear message instead of reporting "dry".
 - **Dry** means below 0.2 mm/h (the lowest legend band). Say so in the README and `--json`.
 
@@ -141,7 +142,8 @@ Summary rules:
 | 1. Scaffold | ✅ done 2026-12-09 |
 | 2. Decoder and legend | ✅ done 2026-12-09 |
 | 3. Tests | ✅ done 2026-12-09 (53 tests) |
-| 4–8 | ⏳ open |
+| 4. Data access | ✅ done 2026-12-09 |
+| 5–8 | ⏳ open |
 
 Run the tests with `.venv/bin/python -m unittest discover -s tests` (stdlib `unittest`, no dev dependencies).
 
@@ -164,9 +166,14 @@ Notes from step 2:
    - `test_legend.py`, `test_geo.py` (swisstopo reference point), and `test_animate.py` (frame selection, layout, timeline).
    - Mutation check: making white "wet", giving holes their own colour, or drawing in file order each makes tests fail.
    - The hidden `--dump-frames DIR` option moves to step 7, since it needs the CLI.
-4. **Data access:** `source_web.py` with a 15 s timeout and 2 retries.
-   - Cache in `~/.cache/schiffts/`: radar frames and forecast frames (under `version__…`) are immutable (cache forever, prune after 2 days); the frame list and versions expire after 2–5 min.
-   - Only fetch frames inside the requested window.
+4. ✅ **Data access:** `source_web.py`.
+   - `http_get`: User-Agent `schiffts/<version>`, 15 s timeout, 2 retries on network errors and 5xx; no retry on 4xx.
+   - `WebSource`: `pictures()`, `cities()`, `frame(path)`, `frames(paths)` (parallel, 8 workers), and `timeline(x, y, now, past_h, hours_h, types=True)`, which returns `Sample(timestamp, kind, band, ptype)`. That is the common interface for a later `source_ogd.py`.
+   - `select_window` implements the merge rules (measurements win; the latest measurement is always included). Only frames in the window are fetched, and type frames only for wet forecast samples. Precipitation-type priority: freezing rain > snow > sleet.
+   - Disk cache in `~/.cache/schiffts/` (or `$SCHIFFTS_CACHE_DIR`): `versions.json` for 60 s, everything else until pruned after 2 days. Writes are atomic. If MeteoSwiss can't be reached, a stale `versions.json` is used with a warning in `WebSource.warnings`. Decoded frames are kept in memory for the life of a `WebSource`.
+   - Errors: `SourceError`, with `OutOfAreaError` for points outside the grid.
+   - Measured live: a cold start for 2 places (3 h window) took 4.9 s and 152 downloads; warm, 1 place took 0.4 s. A 3 h window for 2 places uses ~10 MB of cache.
+   - `schiffts-radar` now uses `WebSource`.
 5. **Geo and config:** geocode (geo.admin.ch, first result, error if nothing found; always print the resolved label); WGS84 → LV03 with the swisstopo approximation; check the point lies inside the grid. TOML read (`tomllib`) and a minimal writer for the fixed keys that escapes `"` and `\` in strings.
 6. **Summary:** start/end/peak, the precipitation-type flags, and the edge cases (rain at the end of the window, gaps between frames, measured/forecast overlap, no measurement in the window). Follow the timeline rules above.
 7. **CLI:** options and output as above, `--json`, `--short`, hidden `--dump-frames DIR` (saves the fetched frames as new fixtures); exit codes (0 = ok, 1 = data error, 2 = usage error).
@@ -177,7 +184,7 @@ Notes from step 2:
 - `src/schiffts/animate.py`, entry point `schiffts-radar`. It plays measurements, then the forecast, over Switzerland. Each character cell holds two pixels (`▀` with 24-bit colours), and playback speed is proportional to the time between frames.
 - Options: `--past`/`--hours`, `--speed` (weather minutes per second), `--lat/--lon/--name` to mark a place (with its rate in the header), `--once` (static, also used when not a TTY), `--loops`, `--width`, `--no-labels`.
 - Uses `Frame.rasterize` (a scanline fill in `decode.py`; 3–15 ms per frame, matches `color_at` exactly on all fixtures) and `geo.wgs84_to_lv03_km`.
-- Fetching is a stand-in until `source_web.py`; switch it over in step 4 to get caching.
+- Fetching goes through `WebSource`, so frames are cached (since step 4).
 - Ideas: a Swiss border/lake outline (no map data yet), snow overlay from the type frames, keyboard controls (pause, step).
 
 ## Phase 2 (after the CLI): MeteoSwiss open data
