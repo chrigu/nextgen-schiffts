@@ -12,6 +12,7 @@ dependencies = []
 
 [project.scripts]
 schiffts = "schiffts.cli:main"
+schiffts-radar = "schiffts.animate:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

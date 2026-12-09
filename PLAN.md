@@ -166,6 +166,13 @@ Notes from step 2:
    - `--json` schema (keep stable): `{place: {name, lat, lon}, generated_at, now: {as_of, wet, min, max}, summary, frames: [{t, kind, min, max, type}]}`, with times in ISO 8601 and `min`/`max` in mm/h (`null` when dry).
 8. **Cleanup:** ~~remove the prototype~~ (done early); write a README with usage and the "unofficial source" disclaimer.
 
+## Side project: `schiffts-radar` (terminal animation) — ✅ first version 2026-12-09
+- `src/schiffts/animate.py`, entry point `schiffts-radar`. It plays measurements, then the forecast, over Switzerland. Each character cell holds two pixels (`▀` with 24-bit colours), and playback speed is proportional to the time between frames.
+- Options: `--past`/`--hours`, `--speed` (weather minutes per second), `--lat/--lon/--name` to mark a place (with its rate in the header), `--once` (static, also used when not a TTY), `--loops`, `--width`, `--no-labels`.
+- Uses `Frame.rasterize` (a scanline fill in `decode.py`; 3–15 ms per frame, matches `color_at` exactly on all fixtures) and `geo.wgs84_to_lv03_km`.
+- Fetching is a stand-in until `source_web.py`; switch it over in step 4 to get caching.
+- Ideas: a Swiss border/lake outline (no map data yet), snow overlay from the type frames, keyboard controls (pause, step).
+
 ## Phase 2 (after the CLI): MeteoSwiss open data
 Write a separate plan (`PLAN-opendata.md`) once the CLI is done, covering:
 - **What's available:** radar precipitation products (e.g. CombiPrecip/RZC as HDF5), update rate and delay, whether an INCA/nowcast forecast exists, license and attribution, how to access it (STAC / data.geo.admin.ch).

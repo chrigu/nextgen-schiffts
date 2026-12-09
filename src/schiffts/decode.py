@@ -18,6 +18,7 @@ a level, and the last polygon covering a point wins. There are two modes:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from schiffts.legend import Band, band_for, is_dry
@@ -181,6 +182,52 @@ class Frame:
             if shape.contains(x, y):
                 return shape.color
         return None
+
+    def rasterize(self, x0: float, y_top: float, step: float, w: int, h: int) -> list[list[str | None]]:
+        """Colour of each pixel of a w × h raster (north up), or None where nothing is drawn.
+
+        Pixel (col, row) is sampled at its centre, x = x0 + (col + .5)·step and
+        y = y_top - (row + .5)·step, with the same edge rule as `point_in_ring`, so a
+        pixel gets the same colour as `color_at` at its centre. Uses a scanline
+        fill per polygon (even-odd over all its rings): far faster than `color_at`
+        per pixel.
+        """
+        out: list[list[str | None]] = [[None] * w for _ in range(h)]
+        x1v, y0v = x0 + w * step, y_top - h * step
+        for shape in self.shapes:
+            o = shape.outline
+            if o.x1 < x0 or o.x0 > x1v or o.y1 < y0v or o.y0 > y_top:
+                continue
+            crossings: dict[int, list[float]] = {}
+            for ring in (o, *shape.holes):
+                pts = ring.pts
+                n = len(pts)
+                for k in range(n):
+                    xa, ya = pts[k]
+                    xb, yb = pts[(k + 1) % n]
+                    if ya == yb:
+                        continue
+                    lo, hi = (ya, yb) if ya < yb else (yb, ya)
+                    # candidate rows (one extra each side), then the exact test of
+                    # point_in_ring, so float rounding can't make them disagree
+                    r_min = max(0, math.floor((y_top - hi) / step - 0.5))
+                    r_max = min(h - 1, math.floor((y_top - lo) / step - 0.5) + 1)
+                    for r in range(r_min, r_max + 1):
+                        yr = y_top - (r + 0.5) * step
+                        if (ya > yr) != (yb > yr):
+                            crossings.setdefault(r, []).append(xa + (yr - ya) * (xb - xa) / (yb - ya))
+            color = shape.color
+            for r, xs in crossings.items():
+                xs.sort()
+                row = out[r]
+                for a, b in zip(xs[::2], xs[1::2]):
+                    # pixel centres with a <= x_c < b (inside: odd count of crossings > x_c)
+                    c_min = max(0, math.ceil((a - x0) / step - 0.5) - 1)
+                    c_max = min(w - 1, math.ceil((b - x0) / step - 0.5))
+                    for c in range(c_min, c_max + 1):
+                        if a <= x0 + (c + 0.5) * step < b:
+                            row[c] = color
+        return out
 
     def covered_at(self, x: float, y: float) -> bool:
         """For precipitation-type frames: is the point covered by a non-dry colour?
