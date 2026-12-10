@@ -143,19 +143,26 @@ Summary rules:
 | 2. Decoder and legend | ✅ done 2026-12-09 |
 | 3. Tests | ✅ done 2026-12-09 (53 tests) |
 | 4. Data access | ✅ done 2026-12-09 |
-| 5–8 | ⏳ open |
+| 5. Geo and config | ✅ done 2026-12-10 (106 tests) |
+| 6–8 | ⏳ open |
 
 Run the tests with `.venv/bin/python -m unittest discover -s tests` (stdlib `unittest`, no dev dependencies).
 
 Notes from step 1:
 - Python 3.12 is pinned with `mise.toml`. Dev setup: `mise exec -- python3 -m venv .venv && .venv/bin/pip install -e .`; the `schiffts` command is then `.venv/bin/schiffts`.
 - The prototype `schiffts.py` was removed early (2026-12-09). Port the decoder in step 2 from the description in this plan (Frame format section).
-- `git init` done; nothing committed yet.
+- `git init` done; one commit per step.
 
 Notes from step 2:
 - `legend.py`: `Band(min, max, level)`, `band_for(color)`, `is_dry(color)`, `COLORS`, `DRY_COLORS`, `TYPE_COLORS`.
 - `decode.py`: `Frame.from_json(data)` decodes once (5–25 ms); `band_at(x, y)` (0.1–0.5 ms) and `covered_at(x, y)` for type frames; both raise `ValueError` outside the grid. `DecodeError` for malformed frames.
 - Checked against the prototype algorithm on live frames: 0 differences, apart from the `ffffff` fix.
+
+Notes from step 5:
+- `geo.py`: `Place(name, lat, lon)` with `lv03_km()`; `geocode(query)` returns the first SearchServer result (`type=locations`, `sr=4326`); labels are cleaned of HTML and the `<i>category</i>` prefix. The SearchServer answers nonsense with random "fuzzy" results (e.g. `xyzzyqq` → Seuzach): a fuzzy answer counts as no match, and the `GeocodeError` lists up to 3 as suggestions. "First result" can surprise (`Wien` → a street in Münchenstein), so the CLI must print the resolved label.
+- `check_coordinates(lat, lon)`: `ValueError` for impossible values, `OutOfAreaError` outside a rough WGS84 box (42–51 N, 1–14 E, where the LV03 formula is meaningful) or outside `RADAR_GRID` (the known frame grid, checked against every fixture). The data source still checks the grid of the frames it gets.
+- `http_get(url, service=...)` names the server in errors ("could not reach geo.admin.ch"). `GeocodeError` is a `SourceError`, so the CLI maps all of these to exit code 1.
+- `config.py`: path `$SCHIFFTS_CONFIG`, else `$XDG_CONFIG_HOME/schiffts/config.toml`, else `~/.config/schiffts/config.toml`. `load()` gives defaults (no place) when the file is missing; `ConfigError` names the file. `check_hours` (0 < h ≤ 30) and `check_past` (0–6) are for the CLI too. `save()` writes atomically and keeps only the known keys (unknown keys and comments are dropped). `toml_string` escapes `"`, `\` and control characters.
 
 ## Implementation steps
 1. ✅ **Scaffold:** `pyproject.toml` (setuptools, `requires-python >= 3.11`, no dependencies), `src/schiffts/` with `__init__.py`, `__main__.py` and a placeholder `cli.py` (`--version` only), `tests/fixtures/`, stub `README.md`, `.gitignore`, `git init`.
@@ -174,7 +181,7 @@ Notes from step 2:
    - Errors: `SourceError`, with `OutOfAreaError` for points outside the grid.
    - Measured live: a cold start for 2 places (3 h window) took 4.9 s and 152 downloads; warm, 1 place took 0.4 s. A 3 h window for 2 places uses ~10 MB of cache.
    - `schiffts-radar` now uses `WebSource`.
-5. **Geo and config:** geocode (geo.admin.ch, first result, error if nothing found; always print the resolved label); WGS84 → LV03 with the swisstopo approximation; check the point lies inside the grid. TOML read (`tomllib`) and a minimal writer for the fixed keys that escapes `"` and `\` in strings.
+5. ✅ **Geo and config:** geocode (geo.admin.ch, first result, error if nothing found; always print the resolved label); WGS84 → LV03 with the swisstopo approximation; check the point lies inside the grid. TOML read (`tomllib`) and a minimal writer for the fixed keys that escapes `"` and `\` in strings.
 6. **Summary:** start/end/peak, the precipitation-type flags, and the edge cases (rain at the end of the window, gaps between frames, measured/forecast overlap, no measurement in the window). Follow the timeline rules above.
 7. **CLI:** options and output as above, `--json`, `--short`, hidden `--dump-frames DIR` (saves the fetched frames as new fixtures); exit codes (0 = ok, 1 = data error, 2 = usage error).
    - `--json` schema (keep stable): `{place: {name, lat, lon}, generated_at, now: {as_of, wet, min, max}, summary, frames: [{t, kind, min, max, type}]}`, with times in ISO 8601 and `min`/`max` in mm/h (`null` when dry).

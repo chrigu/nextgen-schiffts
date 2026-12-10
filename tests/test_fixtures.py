@@ -13,6 +13,7 @@ import unittest
 from framekit import frame_fixtures, load_fixture
 
 from schiffts.decode import Frame
+from schiffts.geo import RADAR_GRID
 from schiffts.legend import COLORS, DRY_COLORS, TYPE_COLORS
 
 TOWNS = {  # LV03 km
@@ -57,6 +58,7 @@ class FormatCanaryTest(unittest.TestCase):
                 f = Frame.from_json(data)
                 self.assertEqual(f.mode, "B")
                 self.assertGreater(len(f.shapes), 0)
+                self.assertEqual(f.grid, RADAR_GRID)
 
     def test_no_unknown_colours(self):
         known = set(COLORS) | DRY_COLORS | set(TYPE_COLORS)

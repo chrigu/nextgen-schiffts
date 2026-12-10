@@ -72,8 +72,10 @@ class Sample:
 
 
 # --- HTTP ---------------------------------------------------------------------
-def http_get(url: str) -> bytes:
-    """GET with a timeout and retries for network errors and 5xx. Raises SourceError."""
+def http_get(url: str, service: str = "MeteoSwiss") -> bytes:
+    """GET with a timeout and retries for network errors and 5xx. Raises SourceError.
+
+    `service` names the server in error messages."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     for attempt in range(RETRIES + 1):
         try:
@@ -81,11 +83,11 @@ def http_get(url: str) -> bytes:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code < 500 or attempt == RETRIES:
-                raise SourceError(f"MeteoSwiss returned HTTP {e.code} for {url}") from None
+                raise SourceError(f"{service} returned HTTP {e.code} for {url}") from None
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             if attempt == RETRIES:
                 reason = getattr(e, "reason", e)
-                raise SourceError(f"could not reach MeteoSwiss ({reason})") from None
+                raise SourceError(f"could not reach {service} ({reason})") from None
         time.sleep(1 + attempt)
     raise AssertionError("unreachable")
 
