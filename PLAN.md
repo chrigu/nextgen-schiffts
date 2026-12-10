@@ -147,7 +147,8 @@ Summary rules:
 | 6. Summary | ✅ done 2026-12-10 (127 tests) |
 | 7. CLI | ✅ done 2026-12-10 (155 tests) |
 | 8. Cleanup and README | ✅ done 2026-12-10 |
-| Phase 2: open data plan | ⏳ next |
+| Phase 2: open data plan | ✅ written 2026-12-10, see `PLAN-opendata.md` |
+| Phase 3: HTTP API plan | ✅ written 2026-12-10, see `PLAN-api.md` |
 
 Run the tests with `.venv/bin/python -m unittest discover -s tests` (stdlib `unittest`, no dev dependencies).
 
@@ -221,7 +222,9 @@ Notes from step 7:
 - Ideas: a Swiss border/lake outline (no map data yet), snow overlay from the type frames, keyboard controls (pause, step).
 
 ## Phase 2 (after the CLI): MeteoSwiss open data
-Write a separate plan (`PLAN-opendata.md`) once the CLI is done, covering:
+➡️ Written: **`PLAN-opendata.md`** (2026-12-10). Main findings: RZC measurements are open and readable with the stdlib, and they match the website exactly; the INCA nowcast is **not** open data, so the website stays the default source.
+
+Original brief:
 - **What's available:** radar precipitation products (e.g. CombiPrecip/RZC as HDF5), update rate and delay, whether an INCA/nowcast forecast exists, license and attribution, how to access it (STAC / data.geo.admin.ch).
 - **Integration:** a `source_ogd.py` behind the same interface as `source_web.py`, giving `(timestamp, kind, mm/h)` for the point; select it with `--source web|ogd`.
 - **Benefits:** exact values instead of colour bands; an official, stable source.
