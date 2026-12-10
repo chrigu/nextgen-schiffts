@@ -4,6 +4,11 @@ Side project next to the main CLI. Draws MeteoSwiss radar measurements followed 
 the INCA forecast over Switzerland, two map pixels per character cell (`▀` with
 24-bit foreground/background colours). Needs a terminal with true colour support.
 
+`--ascii` draws the map with characters instead (denser = heavier rain,
+` .:-=+*#%@`), tinted with the 16 standard terminal colours: works in any
+terminal. Without colour (`--no-color`, `NO_COLOR`, or output that isn't a
+terminal) it is plain text.
+
 Data comes from `source_web.WebSource`, so frames are cached on disk.
 """
 
@@ -12,6 +17,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import os
+import re
 import shutil
 import sys
 import time
@@ -50,13 +56,30 @@ def bg(hex_color: str) -> str:
 
 
 RESET = "\x1b[0m"
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+# --ascii: one character per band level (index 0 = dry), and the nearest of the
+# 16 standard terminal colours to PALETTE. The characters alone carry the level,
+# so the colours may be approximate (there is no standard orange).
+ASCII_RAMP = " .:-=+*#%@"
+ANSI16 = {1: "90", 2: "34", 3: "32", 4: "92", 5: "93", 6: "33", 7: "91", 8: "31", 9: "95"}
+ASCII_LABEL = {LABEL_FG: "1;37", PLACE_FG: "1;96"}  # label colours in --ascii
 
 
-def display_color(color: str | None) -> str:
+def level_of(color: str | None) -> int:
+    """Band level of a frame colour: 0 = dry, 1–9 = BANDS."""
     if is_dry(color):
-        return BACKGROUND
+        return 0
     band = band_for(color)  # type: ignore[arg-type]
-    return PALETTE[band.level] if band else BACKGROUND
+    return band.level if band else 0
+
+
+def display_color(level: int) -> str:
+    return PALETTE.get(level, BACKGROUND)
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text)
 
 
 class Layout:
@@ -75,7 +98,8 @@ class Layout:
         return (r, c) if 0 <= c < self.w and 0 <= r < self.h // 2 else None
 
 
-def place_labels(layout: Layout, cities: list[dict], place: tuple[str, float, float] | None):
+def place_labels(layout: Layout, cities: list[dict], place: tuple[str, float, float] | None,
+                 city_mark: str = "·", place_mark: str = "◉"):
     """(row, col) → (char, fg colour). Cities as '·Name', skipped where they'd collide."""
     labels: dict[tuple[int, int], tuple[str, str]] = {}
 
@@ -93,10 +117,10 @@ def place_labels(layout: Layout, cities: list[dict], place: tuple[str, float, fl
 
     if place:
         name, x, y = place
-        put(x, y, "◉" + name, PLACE_FG, force=True)
+        put(x, y, place_mark + name, PLACE_FG, force=True)
     for city in sorted(cities, key=lambda c: c.get("min_zoom", 9)):
         try:
-            put(city["coord_x"] / 1000, city["coord_y"] / 1000, "·" + city["city_name"], LABEL_FG)
+            put(city["coord_x"] / 1000, city["coord_y"] / 1000, city_mark + city["city_name"], LABEL_FG)
         except (KeyError, TypeError):
             continue
     return labels
@@ -124,6 +148,35 @@ def render_map(pixels: list[list[str]], labels: dict) -> list[str]:
     return lines
 
 
+def render_ascii(levels: list[list[int]], labels: dict, color: bool = True) -> list[str]:
+    """Map as characters, one per cell (the heavier of its two pixels), tinted
+    with ANSI16 colours. Labels are drawn in bold over the map."""
+    lines = []
+    for r in range(0, len(levels), 2):
+        top, bottom = levels[r], levels[r + 1]
+        out, state = [], "0"
+        for c in range(len(top)):
+            label = labels.get((r // 2, c))
+            if label:
+                ch, hex_color = label
+                code = ASCII_LABEL.get(hex_color, "1")
+            else:
+                lv = max(top[c], bottom[c])
+                ch, code = ASCII_RAMP[lv], ANSI16.get(lv, "0")
+            if color and code != state and ch != " ":
+                out.append(f"\x1b[0;{code}m")
+                state = code
+            out.append(ch)
+        line = "".join(out).rstrip()
+        lines.append(line + (RESET if color and state != "0" else ""))
+    return lines
+
+
+def legend_ascii() -> str:
+    parts = [f"\x1b[{ANSI16[b.level]}m{ASCII_RAMP[b.level]}{RESET} {b.min:g}" for b in BANDS]
+    return "  ".join(parts) + "  mm/h"
+
+
 def legend_line() -> str:
     parts = []
     for band in BANDS:
@@ -131,8 +184,9 @@ def legend_line() -> str:
     return "  ".join(parts) + "  mm/h"
 
 
-def timeline(pics: list[Picture], idx: int, width: int) -> str:
-    """One mark per frame, scaled to width: measured ─, forecast ┄, current ●."""
+def timeline(pics: list[Picture], idx: int, width: int, marks: str = "─┄●") -> str:
+    """One mark per frame, scaled to width: measured ─, forecast ┄, current ●
+    (`marks` replaces the three, e.g. "-.O" for --ascii)."""
     n = len(pics)
     width = max(1, min(width, n))
     out = []
@@ -140,13 +194,14 @@ def timeline(pics: list[Picture], idx: int, width: int) -> str:
         i = min(n - 1, k * n // width)
         here = (k * n // width) <= idx < ((k + 1) * n // width)
         if here:
-            out.append("\x1b[1m●\x1b[22m")
+            out.append(f"\x1b[1m{marks[2]}\x1b[22m")
         else:
-            out.append("─" if pics[i].kind == "measurement" else "┄")
+            out.append(marks[0] if pics[i].kind == "measurement" else marks[1])
     return "".join(out)
 
 
-def header(pic: Picture, now: float, here: str | None, place_name: str | None) -> str:
+def header(pic: Picture, now: float, here: str | None, place_name: str | None,
+           ascii_mode: bool = False) -> str:
     t = dt.datetime.fromtimestamp(pic.timestamp, TZ)
     mins = round((pic.timestamp - now) / 60)
     rel = f"{'+' if mins >= 0 else '−'}{abs(mins) // 60}:{abs(mins) % 60:02d}"
@@ -154,7 +209,8 @@ def header(pic: Picture, now: float, here: str | None, place_name: str | None) -
     color = "\x1b[36m" if kind == "measured" else "\x1b[33m"
     s = f"\x1b[1m{t:%a %d.%m. %H:%M}\x1b[22m  {color}{kind:<8}{RESET}  ({rel} h)"
     if place_name is not None:
-        s += f"   {fg(PLACE_FG)}◉{RESET} {place_name}: {here or 'dry'}"
+        mark = f"\x1b[{ASCII_LABEL[PLACE_FG]}mX" if ascii_mode else f"{fg(PLACE_FG)}◉"
+        s += f"   {mark}{RESET} {place_name}: {here or 'dry'}"
     return s
 
 
@@ -175,10 +231,19 @@ def main(argv=None) -> int:
     ap.add_argument("--once", action="store_true",
                     help="print the latest measurement once, no animation (default when not a terminal)")
     ap.add_argument("--no-labels", action="store_true", help="don't draw city names")
+    ap.add_argument("--ascii", action="store_true",
+                    help="draw with characters (denser = heavier rain) and the 16 standard "
+                         "terminal colours, for terminals without 24-bit colour")
+    ap.add_argument("--no-color", action="store_true",
+                    help="plain characters without colour (implies --ascii; also with NO_COLOR)")
     ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = ap.parse_args(argv)
     if (args.lat is None) != (args.lon is None):
         ap.error("--lat and --lon go together")
+    no_color = args.no_color or bool(os.environ.get("NO_COLOR"))
+    ascii_mode = args.ascii or no_color
+    # 24-bit mode always uses colour (it is the picture); --ascii only on a terminal.
+    color = not ascii_mode or (not no_color and sys.stdout.isatty())
 
     term = shutil.get_terminal_size((100, 40))
     cols = args.width or term.columns
@@ -218,7 +283,7 @@ def main(argv=None) -> int:
         done += 1
         if sys.stderr.isatty():
             print(f"\rLoading frames {done}/{len(pics)}…", end="", file=sys.stderr, flush=True)
-        return [[display_color(c) for c in row] for row in raster], here
+        return [[level_of(c) for c in row] for row in raster], here
 
     try:
         with ThreadPoolExecutor(WORKERS) as ex:
@@ -231,17 +296,26 @@ def main(argv=None) -> int:
     for warning in source.warnings:
         print(f"schiffts-radar: warning: {warning}", file=sys.stderr)
 
-    labels = {} if args.no_labels else place_labels(layout, cities, place)
     if place and layout.cell(place[1], place[2]) is None:
         print(f"note: {place[0]} is outside the map view", file=sys.stderr)
-    maps = [render_map(px, labels) for px, _ in loaded]
-    footer = legend_line() + "   Data: MeteoSwiss (unofficial use)"
+    if ascii_mode:
+        labels = {} if args.no_labels else place_labels(layout, cities, place, "", "X")
+        maps = [render_ascii(levels, labels, color) for levels, _ in loaded]
+        footer = legend_ascii() + "   Data: MeteoSwiss (unofficial use)"
+        marks = "-.O"
+    else:
+        labels = {} if args.no_labels else place_labels(layout, cities, place)
+        maps = [render_map([[display_color(lv) for lv in row] for row in levels], labels)
+                for levels, _ in loaded]
+        footer = legend_line() + "   Data: MeteoSwiss (unofficial use)"
+        marks = "─┄●"
     place_name = place[0] if place else None
 
     def screen(i: int) -> str:
-        head = header(pics[i], now, loaded[i][1], place_name)
-        bar = timeline(pics, i, layout.w) if len(pics) > 1 else ""
-        return "\n".join([head, bar, *maps[i], footer])
+        head = header(pics[i], now, loaded[i][1], place_name, ascii_mode)
+        bar = timeline(pics, i, layout.w, marks) if len(pics) > 1 else ""
+        text = "\n".join([head, bar, *maps[i], footer])
+        return text if color else strip_ansi(text)
 
     if not animate:
         try:

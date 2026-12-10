@@ -219,6 +219,7 @@ Notes from step 7:
 - Options: `--past`/`--hours`, `--speed` (weather minutes per second), `--lat/--lon/--name` to mark a place (with its rate in the header), `--once` (static, also used when not a TTY), `--loops`, `--width`, `--no-labels`.
 - Uses `Frame.rasterize` (a scanline fill in `decode.py`; 3–15 ms per frame, matches `color_at` exactly on all fixtures) and `geo.wgs84_to_lv03_km`.
 - Fetching goes through `WebSource`, so frames are cached (since step 4).
+- `--ascii` (2026-12-10): one character per cell from the ramp ` .:-=+*#%@` (band level 0–9; the heavier of the cell's two pixels), tinted with the 16 standard ANSI colours (`ANSI16`; no standard orange, so 20–40 mm/h is bright red). City names are drawn without a marker (`·` would look like rain) and the place is `X`. Colour only on a terminal; `--no-color` or `NO_COLOR` gives plain text (and also switches the default 24-bit mode to plain `--ascii`). Frames are now kept as band levels, and both modes render from them.
 - Ideas: a Swiss border/lake outline (no map data yet), snow overlay from the type frames, keyboard controls (pause, step).
 
 ## Phase 2 (after the CLI): MeteoSwiss open data

@@ -155,7 +155,13 @@ Switzerland in the terminal (24-bit colour):
 schiffts-radar                                         # past 2 h, next 3 h; Ctrl-C to quit
 schiffts-radar --lat 47.37 --lon 8.54 --name Zürich    # mark a place
 schiffts-radar --once                                  # just the latest measurement
+schiffts-radar --ascii                                 # characters instead of colour blocks
 ```
+
+`--ascii` draws the map with characters, denser for heavier rain
+(`. : - = + * # % @` from 0.2 to over 60 mm/h), tinted with the 16 standard
+terminal colours. Use it in terminals without 24-bit colour or over SSH. With
+`--no-color`, `NO_COLOR` set, or output that isn't a terminal, it's plain text.
 
 See `schiffts-radar --help` for speed, size and window options.
 
