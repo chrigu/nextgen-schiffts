@@ -145,7 +145,8 @@ Summary rules:
 | 4. Data access | ✅ done 2026-12-09 |
 | 5. Geo and config | ✅ done 2026-12-10 (106 tests) |
 | 6. Summary | ✅ done 2026-12-10 (127 tests) |
-| 7–8 | ⏳ open |
+| 7. CLI | ✅ done 2026-12-10 (155 tests) |
+| 8 | ⏳ open |
 
 Run the tests with `.venv/bin/python -m unittest discover -s tests` (stdlib `unittest`, no dev dependencies).
 
@@ -178,6 +179,16 @@ Notes from step 6:
   - Data ending more than 15 min before the requested window: "No rain expected until HH:MM (the forecast ends there)" instead of "in the next N h".
 - Live check 2026-12-10 (6 h window): Zürich raining 2–4, peak 6–10; Davos "(snow)"; Lugano dry; Genève rain from 18:50.
 
+Notes from step 7:
+- `cli.py`: `schiffts [--place NAME | --lat --lon [--name]] [--hours H] [--past H] [--step MIN] [--short | --json]`, plus `schiffts config show` and `schiffts config set-place NAME | --lat --lon [--name]` (a separate parser, chosen when the first argument is `config`). `set-place` keeps the configured window.
+- Exit codes: 0 ok; 1 data error (network, format, place not found or outside the radar area, including a configured place outside it); 2 usage error, invalid coordinates, no place configured, or a bad config file.
+- Rows: one per `--step` minutes (default 10 up to a 6 h window, 30 up to 12 h, 60 beyond). Each row shows the **heaviest** frame in its step, so thinning never hides rain. Measured and forecast frames never share a row, and the latest measurement gets its own row marked `← now`, so its time matches "as of". A date line (`Fri 11.12.`) appears when the day changes. Bars are coloured with the radar colours when stdout is a terminal (off with `NO_COLOR` or `TERM=dumb`). Precipitation types appear after the bar.
+- The resolved label is always shown: in the header, in `--json`, and on stderr (`Place: …`) for `--short --place`, so stdout stays one line.
+- `--json` follows the schema below, with three additions: `now.measured`, `dry_below` (0.2) and `warnings`. `frames` lists every frame (not thinned). Wet ⇔ `min` is not null (`max` is null for the open > 60 band too). Times are ISO 8601 in Europe/Zurich.
+- Source warnings (stale data) go to stderr, or into `warnings` with `--json`.
+- `--dump-frames DIR` (hidden): `WebSource(dump_dir=…)` writes animation.json and every frame it decodes, named like the fixtures (`source_web.fixture_name`: type frames get `type_` in front).
+- Tests: `test_cli.py` patches `cli.WebSource`, `cli.geocode` and `cli.clock`; dump-frames runs against `FakeSite` from `test_source_web.py`.
+
 ## Implementation steps
 1. ✅ **Scaffold:** `pyproject.toml` (setuptools, `requires-python >= 3.11`, no dependencies), `src/schiffts/` with `__init__.py`, `__main__.py` and a placeholder `cli.py` (`--version` only), `tests/fixtures/`, stub `README.md`, `.gitignore`, `git init`.
 2. ✅ **Decoder and legend:** `decode.py` / `legend.py`, following the site's renderer (modes A/B), with a bounding box per ring, `ffffff` as dry, the forecast colours, and type-frame coverage.
@@ -197,7 +208,7 @@ Notes from step 6:
    - `schiffts-radar` now uses `WebSource`.
 5. ✅ **Geo and config:** geocode (geo.admin.ch, first result, error if nothing found; always print the resolved label); WGS84 → LV03 with the swisstopo approximation; check the point lies inside the grid. TOML read (`tomllib`) and a minimal writer for the fixed keys that escapes `"` and `\` in strings.
 6. ✅ **Summary:** start/end/peak, the precipitation-type flags, and the edge cases (rain at the end of the window, gaps between frames, measured/forecast overlap, no measurement in the window). Follow the timeline rules above.
-7. **CLI:** options and output as above, `--json`, `--short`, hidden `--dump-frames DIR` (saves the fetched frames as new fixtures); exit codes (0 = ok, 1 = data error, 2 = usage error).
+7. ✅ **CLI:** options and output as above, `--json`, `--short`, hidden `--dump-frames DIR` (saves the fetched frames as new fixtures); exit codes (0 = ok, 1 = data error, 2 = usage error).
    - `--json` schema (keep stable): `{place: {name, lat, lon}, generated_at, now: {as_of, wet, min, max}, summary, frames: [{t, kind, min, max, type}]}`, with times in ISO 8601 and `min`/`max` in mm/h (`null` when dry).
 8. **Cleanup:** ~~remove the prototype~~ (done early); write a README with usage and the "unofficial source" disclaimer.
 

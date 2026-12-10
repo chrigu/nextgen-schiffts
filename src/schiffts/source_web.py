@@ -110,6 +110,13 @@ def select_window(pictures: list[Picture], now: float, past_h: float, hours_h: f
     return chosen
 
 
+def fixture_name(path: str) -> str:
+    """File name for a frame in tests/fixtures: the URL's file name, with
+    `type_` in front for precipitation-type frames (snow_…, snowrain_…, freezingrain_…)."""
+    name = path.rsplit("/", 1)[-1]
+    return f"type_{name}" if "/precipitation/type/" in path else name
+
+
 # --- source -------------------------------------------------------------------
 def default_cache_dir() -> Path:
     env = os.environ.get("SCHIFFTS_CACHE_DIR")
@@ -121,12 +128,16 @@ class WebSource:
 
     `fetch` (url → bytes) and `clock` can be replaced, e.g. in tests.
     `cache_dir=None` uses the default; pass `False` to disable the cache.
+    `dump_dir` saves animation.json and every frame used, named like the test
+    fixtures (see `fixture_name`).
     """
 
     def __init__(self, cache_dir: Path | None | bool = None,
                  fetch: Callable[[str], bytes] = http_get,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 dump_dir: Path | None = None):
         self.cache_dir = default_cache_dir() if cache_dir is None else (cache_dir or None)
+        self.dump_dir = dump_dir
         self.fetch = fetch
         self.clock = clock
         self.warnings: list[str] = []
@@ -195,6 +206,15 @@ class WebSource:
                 pass  # caching is best effort
         return data
 
+    def _dump(self, name: str, data) -> None:
+        if not self.dump_dir:
+            return
+        try:
+            self.dump_dir.mkdir(parents=True, exist_ok=True)
+            (self.dump_dir / name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            raise SourceError(f"cannot write {self.dump_dir / name}: {e}") from None
+
     # frame list --------------------------------------------------------------
     def animation(self) -> dict:
         """The current animation.json (frame list, legend, cities)."""
@@ -207,6 +227,7 @@ class WebSource:
             if not isinstance(version, str) or not version.replace("_", "").isalnum():
                 raise SourceError(f"unexpected precipitation/animation version {version!r}")
             self._animation = self.get_json(ANIMATION_PATH.format(v=version))
+            self._dump(f"animation_{version}.json", self._animation)
         return self._animation
 
     def pictures(self) -> list[Picture]:
@@ -231,10 +252,12 @@ class WebSource:
     def frame(self, path: str) -> Frame:
         if path in self._frames:
             return self._frames[path]
+        data = self.get_json(path)
         try:
-            frame = Frame.from_json(self.get_json(path))
+            frame = Frame.from_json(data)
         except DecodeError as e:
             raise SourceError(f"unexpected frame format in {path}: {e}") from None
+        self._dump(fixture_name(path), data)
         self._frames[path] = frame
         return frame
 
