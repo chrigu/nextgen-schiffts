@@ -144,7 +144,8 @@ Summary rules:
 | 3. Tests | ✅ done 2026-12-09 (53 tests) |
 | 4. Data access | ✅ done 2026-12-09 |
 | 5. Geo and config | ✅ done 2026-12-10 (106 tests) |
-| 6–8 | ⏳ open |
+| 6. Summary | ✅ done 2026-12-10 (127 tests) |
+| 7–8 | ⏳ open |
 
 Run the tests with `.venv/bin/python -m unittest discover -s tests` (stdlib `unittest`, no dev dependencies).
 
@@ -164,6 +165,19 @@ Notes from step 5:
 - `http_get(url, service=...)` names the server in errors ("could not reach geo.admin.ch"). `GeocodeError` is a `SourceError`, so the CLI maps all of these to exit code 1.
 - `config.py`: path `$SCHIFFTS_CONFIG`, else `$XDG_CONFIG_HOME/schiffts/config.toml`, else `~/.config/schiffts/config.toml`. `load()` gives defaults (no place) when the file is missing; `ConfigError` names the file. `check_hours` (0 < h ≤ 30) and `check_past` (0–6) are for the CLI too. `save()` writes atomically and keeps only the known keys (unknown keys and comments are dropped). `toml_string` escapes `"`, `\` and control characters.
 
+Notes from step 6:
+- `forecast.py`: `summarize(samples, hours) -> Summary(as_of, measured, now, spells, until, text)` (`wet` is a property); `find_spells` gives `Spell(start, end, peak, types, partly_typed)`; `hhmm` formats in Europe/Zurich. Pure functions over `Sample`s, no network.
+- `clean()` re-applies the merge rule (sorted, forecasts at or before the latest measurement dropped), so the summary doesn't rely on the source doing it.
+- Spells bridge dry stretches shorter than 15 min (`MIN_DRY_GAP`), so one dry 5- or 10-min frame inside a shower doesn't produce "stops at 20:05". The stop time is the first frame of the dry stretch.
+- Wording decisions (the plan was ambiguous):
+  - "Expected to stop at HH:MM", not "around": the time is accurate to the frame step. When still wet at the last frame: "Expected to continue beyond HH:MM" / "Rain expected from HH:MM until after HH:MM".
+  - "(as of HH:MM)" only in the raining case; the CLI header shows it otherwise.
+  - Types go after the spell: "…peak 1–2 mm/h (snow)", "(partly sleet)" when only some wet forecast frames carry the type, several as "(freezing rain, snow)".
+  - Further spells: "More rain from HH:MM, peak X." Past rain (before the latest measurement) is ignored.
+  - No measurement at all: the first forecast stands in for "now" ("as of HH:MM, forecast") and "No current radar measurement." is appended.
+  - Data ending more than 15 min before the requested window: "No rain expected until HH:MM (the forecast ends there)" instead of "in the next N h".
+- Live check 2026-12-10 (6 h window): Zürich raining 2–4, peak 6–10; Davos "(snow)"; Lugano dry; Genève rain from 18:50.
+
 ## Implementation steps
 1. ✅ **Scaffold:** `pyproject.toml` (setuptools, `requires-python >= 3.11`, no dependencies), `src/schiffts/` with `__init__.py`, `__main__.py` and a placeholder `cli.py` (`--version` only), `tests/fixtures/`, stub `README.md`, `.gitignore`, `git init`.
 2. ✅ **Decoder and legend:** `decode.py` / `legend.py`, following the site's renderer (modes A/B), with a bounding box per ring, `ffffff` as dry, the forecast colours, and type-frame coverage.
@@ -182,7 +196,7 @@ Notes from step 5:
    - Measured live: a cold start for 2 places (3 h window) took 4.9 s and 152 downloads; warm, 1 place took 0.4 s. A 3 h window for 2 places uses ~10 MB of cache.
    - `schiffts-radar` now uses `WebSource`.
 5. ✅ **Geo and config:** geocode (geo.admin.ch, first result, error if nothing found; always print the resolved label); WGS84 → LV03 with the swisstopo approximation; check the point lies inside the grid. TOML read (`tomllib`) and a minimal writer for the fixed keys that escapes `"` and `\` in strings.
-6. **Summary:** start/end/peak, the precipitation-type flags, and the edge cases (rain at the end of the window, gaps between frames, measured/forecast overlap, no measurement in the window). Follow the timeline rules above.
+6. ✅ **Summary:** start/end/peak, the precipitation-type flags, and the edge cases (rain at the end of the window, gaps between frames, measured/forecast overlap, no measurement in the window). Follow the timeline rules above.
 7. **CLI:** options and output as above, `--json`, `--short`, hidden `--dump-frames DIR` (saves the fetched frames as new fixtures); exit codes (0 = ok, 1 = data error, 2 = usage error).
    - `--json` schema (keep stable): `{place: {name, lat, lon}, generated_at, now: {as_of, wet, min, max}, summary, frames: [{t, kind, min, max, type}]}`, with times in ISO 8601 and `min`/`max` in mm/h (`null` when dry).
 8. **Cleanup:** ~~remove the prototype~~ (done early); write a README with usage and the "unofficial source" disclaimer.
