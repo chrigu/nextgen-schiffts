@@ -146,7 +146,8 @@ Summary rules:
 | 5. Geo and config | ✅ done 2026-12-10 (106 tests) |
 | 6. Summary | ✅ done 2026-12-10 (127 tests) |
 | 7. CLI | ✅ done 2026-12-10 (155 tests) |
-| 8 | ⏳ open |
+| 8. Cleanup and README | ✅ done 2026-12-10 |
+| Phase 2: open data plan | ⏳ next |
 
 Run the tests with `.venv/bin/python -m unittest discover -s tests` (stdlib `unittest`, no dev dependencies).
 
@@ -210,7 +211,7 @@ Notes from step 7:
 6. ✅ **Summary:** start/end/peak, the precipitation-type flags, and the edge cases (rain at the end of the window, gaps between frames, measured/forecast overlap, no measurement in the window). Follow the timeline rules above.
 7. ✅ **CLI:** options and output as above, `--json`, `--short`, hidden `--dump-frames DIR` (saves the fetched frames as new fixtures); exit codes (0 = ok, 1 = data error, 2 = usage error).
    - `--json` schema (keep stable): `{place: {name, lat, lon}, generated_at, now: {as_of, wet, min, max}, summary, frames: [{t, kind, min, max, type}]}`, with times in ISO 8601 and `min`/`max` in mm/h (`null` when dry).
-8. **Cleanup:** ~~remove the prototype~~ (done early); write a README with usage and the "unofficial source" disclaimer.
+8. ✅ **Cleanup:** ~~remove the prototype~~ (done early); README with install, usage, how to read the output (bands, dry < 0.2 mm/h, "now", row thinning, precision), config file, JSON schema, exit codes, cache, `schiffts-radar`, development, and the "unofficial source" disclaimer. The README examples are real output from `cli.render_text`. Checked: `pip install .` into a fresh venv gives working `schiffts` and `schiffts-radar` commands.
 
 ## Side project: `schiffts-radar` (terminal animation) — ✅ first version 2026-12-09
 - `src/schiffts/animate.py`, entry point `schiffts-radar`. It plays measurements, then the forecast, over Switzerland. Each character cell holds two pixels (`▀` with 24-bit colours), and playback speed is proportional to the time between frames.
