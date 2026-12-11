@@ -1,0 +1,32 @@
+[Unit]
+Description=schiffts API (rain now and forecast, MeteoSwiss)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=schiffts
+Group=schiffts
+EnvironmentFile=/etc/schiffts/api.env
+Environment=SCHIFFTS_CACHE_DIR=/var/cache/schiffts
+CacheDirectory=schiffts
+ExecStart=/opt/schiffts/venv/bin/schiffts-api --host 127.0.0.1 --port 8080 --threads 4
+Restart=on-failure
+RestartSec=5
+
+# sandbox: it only needs the network and its cache directory
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+SystemCallArchitectures=native
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

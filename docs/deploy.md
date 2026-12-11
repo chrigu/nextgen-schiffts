@@ -1,0 +1,106 @@
+# Deploying `schiffts-api` on a VPS
+
+A private API for a small project (for example an ESP32 that shows whether it rains).
+It runs as a systemd service behind Caddy, which adds HTTPS.
+
+> [!IMPORTANT]
+> The data comes from the MeteoSwiss website, which has no licence for
+> redistribution. Use the API for yourself only: it needs a secret token, and
+> the token must not be shared. For a public service, see `PLAN-api.md`
+> ("Data rights").
+
+## What it serves
+
+All `/v1` paths need the token (`?token=…` or `Authorization: Bearer …`).
+Only `/healthz` is open.
+
+| Path | Answer |
+|---|---|
+| `/v1/esp?lat=47.37&lon=8.54` | six integers, ~60 bytes, for a microcontroller (fields below) |
+| `/v1/rain?lat=…&lon=…` or `?place=Zürich` | the `schiffts --json` document, plus `data_version`, `cell`, `stale`, `attribution` |
+| `/v1/rain.txt?…` | the summary line as text |
+| `/v1/status` | state of the data: `ok`, `degraded` (refresh fails or data older than 15 min) or `down` |
+| `/healthz` | 200 if the data is at most 30 min old, otherwise 503 (for uptime monitoring) |
+
+Optional parameters of the `rain` endpoints: `hours` (default 2, at most 6 here), `past` (default 0.5).
+Errors are JSON: `{"error": {"code", "message"}}` with 400, 401, 404, 405, 414, 422, 429 or 503.
+The limit is 60 requests a minute per client (bursts of 20).
+
+`/v1/esp` fields: `wet` (1 = raining), `lvl` (intensity 0–9), `out` (minutes until it stops, −1 = n/a),
+`in` (minutes until the next rain, −1 = none), `peak` (strongest level of the current or next rain),
+`ty` (0 none, 1 sleet, 2 snow, 3 freezing rain), `stale` (1 = data older than 15 min).
+`deploy/esp32.ino` is a working client.
+
+## Resources
+
+- Memory: ~120 MB at rest. A decoded frame takes 2–9 MB, so a window of `hours=6` needs up to ~600 MB
+  (the unit caps the service at 1 GB).
+- Network: one new radar frame about every 5 minutes, plus a forecast run every few hours.
+- A cold start takes ~2 s; answers from the cache take 1–3 ms.
+
+## Setup
+
+Assumes Ubuntu 24.04 (Python 3.12), a user with `sudo`, and a hostname whose
+DNS record points at the server. Replace `rain.example.ch` everywhere.
+
+```sh
+# 1. a service user without a login, and the directories
+sudo useradd --system --create-home --home-dir /opt/schiffts --shell /usr/sbin/nologin schiffts
+sudo install -d -o root -g schiffts -m 750 /etc/schiffts
+
+# 2. the code: build a wheel on your machine and copy it over
+#    (on your machine)  .venv/bin/pip wheel --no-deps -w dist .   &&   scp dist/schiffts-*.whl dev@SERVER:/tmp/
+sudo apt-get install -y python3-venv
+sudo -u schiffts python3 -m venv /opt/schiffts/venv
+sudo -u schiffts /opt/schiffts/venv/bin/pip install '/tmp/schiffts-0.1.0-py3-none-any.whl[api]'
+
+# 3. the token
+TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+echo "SCHIFFTS_API_TOKEN=$TOKEN" | sudo tee /etc/schiffts/api.env >/dev/null
+sudo chown root:schiffts /etc/schiffts/api.env && sudo chmod 640 /etc/schiffts/api.env
+echo "$TOKEN"   # write it down: it goes into the ESP sketch
+
+# 4. the service
+sudo cp deploy/schiffts-api.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now schiffts-api
+curl -s localhost:8080/healthz          # ok
+
+# 5. HTTPS with Caddy (https://caddyserver.com/docs/install#debian-ubuntu-raspbian)
+sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo apt-get update && sudo apt-get install -y caddy
+sudo cp deploy/Caddyfile /etc/caddy/Caddyfile     # after editing the hostname
+sudo systemctl reload caddy
+
+# 6. firewall: SSH, HTTP (certificate challenge and redirect) and HTTPS only
+sudo ufw allow OpenSSH && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp
+sudo ufw --force enable
+```
+
+Check from another machine:
+
+```sh
+curl -s "https://rain.example.ch/v1/rain.txt?place=Zürich&token=TOKEN"
+curl -s -o /dev/null -w '%{http_code}\n' "https://rain.example.ch/v1/rain.txt?place=Zürich"   # 401
+curl -s https://rain.example.ch/healthz                                                        # ok
+```
+
+## Operating
+
+- **Logs:** `journalctl -u schiffts-api` (one line per request: method, path, status, time; never the query string).
+- **Update:** build a new wheel, copy it over, `sudo -u schiffts /opt/schiffts/venv/bin/pip install --upgrade --force-reinstall --no-deps '/tmp/schiffts-….whl'`, then `sudo systemctl restart schiffts-api`.
+- **Roll back:** reinstall the previous wheel and restart.
+- **Change the token:** edit `/etc/schiffts/api.env`, `sudo systemctl restart schiffts-api`, update the clients.
+- **Monitoring:** point an uptime check at `https://rain.example.ch/healthz`. If `/v1/status` says
+  `degraded` for a long time, MeteoSwiss has probably changed its format: run the tests with fresh
+  fixtures (see the README, "Development").
+- **Remove the temporary sudo rule** if you added one for the setup: `sudo rm /etc/sudoers.d/90-dev-setup`.
+
+## Log of the deployment
+
+Filled in while setting up the server (what was run, what was found).
+
+| Date | Step | Result |
+|---|---|---|
+| 2026-12-11 | Read-only look at `dev@hetzner-pi` | Ubuntu 24.04.5 x86_64, Python 3.12.3, 3.8 GB RAM, 33 GB free; only SSH listening; `ufw` installed, no Caddy; `sudo` needs a password |

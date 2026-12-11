@@ -142,6 +142,7 @@ class WebSource:
         self.clock = clock
         self.warnings: list[str] = []
         self._animation: dict | None = None
+        self.version: str | None = None  # of the frame list loaded
         self._frames: dict[str, Frame] = {}  # decoded frames, for this source's lifetime
         if self.cache_dir:
             try:
@@ -216,19 +217,35 @@ class WebSource:
             raise SourceError(f"cannot write {self.dump_dir / name}: {e}") from None
 
     # frame list --------------------------------------------------------------
+    def _load_animation(self) -> dict:
+        versions = self.get_json(VERSIONS_PATH, ttl=VERSIONS_TTL)
+        try:
+            version = versions["precipitation/animation"]
+        except (KeyError, TypeError):
+            raise SourceError("unexpected format of versions.json (no precipitation/animation)") from None
+        if not isinstance(version, str) or not version.replace("_", "").isalnum():
+            raise SourceError(f"unexpected precipitation/animation version {version!r}")
+        animation = self.get_json(ANIMATION_PATH.format(v=version))
+        self._dump(f"animation_{version}.json", animation)
+        self.version = version
+        return animation
+
     def animation(self) -> dict:
         """The current animation.json (frame list, legend, cities)."""
         if self._animation is None:
-            versions = self.get_json(VERSIONS_PATH, ttl=VERSIONS_TTL)
-            try:
-                version = versions["precipitation/animation"]
-            except (KeyError, TypeError):
-                raise SourceError("unexpected format of versions.json (no precipitation/animation)") from None
-            if not isinstance(version, str) or not version.replace("_", "").isalnum():
-                raise SourceError(f"unexpected precipitation/animation version {version!r}")
-            self._animation = self.get_json(ANIMATION_PATH.format(v=version))
-            self._dump(f"animation_{version}.json", self._animation)
+            self._animation = self._load_animation()
         return self._animation
+
+    def refresh(self) -> None:
+        """Look for a newer frame list; for long-running processes (the API).
+
+        Frames decoded earlier stay in memory only while the new list still
+        names them, so memory does not grow. On error nothing changes."""
+        animation = self._load_animation()
+        self._animation = animation
+        listed = {u for p in self.pictures()
+                  for u in (p.rain_url, p.snow_url, p.snowrain_url, p.freezingrain_url) if u}
+        self._frames = {u: f for u, f in list(self._frames.items()) if u in listed}
 
     def pictures(self) -> list[Picture]:
         try:

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from schiffts import __version__, config
+from schiffts import __version__, config, report
 from schiffts.config import Config, ConfigError
 from schiffts.forecast import TYPE_RANK, TZ, Summary, hhmm, summarize
 from schiffts.geo import Place, check_coordinates, geocode
@@ -23,7 +23,7 @@ from schiffts.legend import BANDS, COLORS, Band
 from schiffts.source_web import Sample, SourceError, WebSource
 
 PROG = "schiffts"
-DRY_BELOW = BANDS[0].min  # mm/h
+DRY_BELOW = report.DRY_BELOW
 STEPS = (5, 10, 15, 20, 30, 60)  # row steps in minutes
 clock = time.time  # replaced in tests
 
@@ -116,28 +116,10 @@ def render_text(place: Place, summary: Summary, samples: list[Sample], generated
     return "\n".join(lines)
 
 
-def iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts, TZ).isoformat(timespec="seconds")
-
-
-def band_json(band: Band | None) -> dict:
-    return {"min": band.min if band else None, "max": band.max if band else None}
-
-
 def render_json(place: Place, summary: Summary, samples: list[Sample], generated: float,
                 warnings: list[str]) -> str:
-    doc = {
-        "place": {"name": place.name, "lat": place.lat, "lon": place.lon},
-        "generated_at": iso(generated),
-        "now": {"as_of": iso(summary.as_of), "measured": summary.measured, "wet": summary.wet,
-                **band_json(summary.now)},
-        "summary": summary.text,
-        "dry_below": DRY_BELOW,
-        "frames": [{"t": iso(s.timestamp), "kind": s.kind, **band_json(s.band), "type": s.ptype}
-                   for s in samples],
-        "warnings": warnings,
-    }
-    return json.dumps(doc, ensure_ascii=False, indent=2)
+    return json.dumps(report.document(place, summary, samples, generated, warnings),
+                      ensure_ascii=False, indent=2)
 
 
 # --- main command -------------------------------------------------------------

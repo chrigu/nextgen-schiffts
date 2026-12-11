@@ -13,6 +13,10 @@ dependencies = []
 [project.scripts]
 schiffts = "schiffts.cli:main"
 schiffts-radar = "schiffts.animate:main"
+schiffts-api = "schiffts.api:main"
+
+[project.optional-dependencies]
+api = ["waitress>=3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

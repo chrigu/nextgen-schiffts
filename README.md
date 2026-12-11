@@ -165,6 +165,22 @@ terminal colours. Use it in terminals without 24-bit colour or over SSH. With
 
 See `schiffts-radar --help` for speed, size and window options.
 
+## HTTP API
+
+`schiffts-api` serves the same answer over HTTP, for a small project such as an
+ESP32 (private use: every request needs a secret token). Install with
+`pip install '.[api]'`, then:
+
+```sh
+export SCHIFFTS_API_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+schiffts-api &
+curl "localhost:8080/v1/rain.txt?place=Zürich&token=$SCHIFFTS_API_TOKEN"
+curl "localhost:8080/v1/esp?lat=47.37&lon=8.54&token=$SCHIFFTS_API_TOKEN"
+```
+
+Endpoints, the compact ESP format and how to deploy it on a server with HTTPS:
+[docs/deploy.md](docs/deploy.md).
+
 ## Development
 
 ```sh
