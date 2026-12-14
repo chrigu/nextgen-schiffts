@@ -229,17 +229,18 @@ class Frame:
                             row[c] = color
         return out
 
+    def _color_inside(self, x: float, y: float) -> str | None:
+        if not self.grid.contains(x, y):
+            raise ValueError(f"point ({x:.1f}, {y:.1f}) km is outside the radar grid")
+        return self.color_at(x, y)
+
     def covered_at(self, x: float, y: float) -> bool:
         """For precipitation-type frames: is the point covered by a non-dry colour?
         Raises ValueError if the point is outside the frame's grid."""
-        if not self.grid.contains(x, y):
-            raise ValueError(f"point ({x:.1f}, {y:.1f}) km is outside the radar grid")
-        return not is_dry(self.color_at(x, y))
+        return not is_dry(self._color_inside(x, y))
 
     def band_at(self, x: float, y: float) -> Band | None:
         """Precipitation band at LV03 (x_km, y_km), or None if dry.
         Raises ValueError if the point is outside the frame's grid."""
-        if not self.grid.contains(x, y):
-            raise ValueError(f"point ({x:.1f}, {y:.1f}) km is outside the radar grid")
-        color = self.color_at(x, y)
+        color = self._color_inside(x, y)
         return None if color is None else band_for(color)

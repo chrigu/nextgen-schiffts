@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from http import HTTPStatus
 from typing import Callable
 from urllib.parse import parse_qs
 
@@ -45,11 +46,6 @@ MAX_HOURS = 6.0          # frames stay in memory (2–9 MB each): 30 h would nee
 RESULT_CACHE = 10_000    # entries
 ATTRIBUTION = "Source: MeteoSwiss"
 MIN_TOKEN = 16
-
-STATUS_TEXT = {200: "OK", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized",
-               404: "Not Found", 405: "Method Not Allowed", 414: "URI Too Long",
-               422: "Unprocessable Content", 429: "Too Many Requests",
-               500: "Internal Server Error", 503: "Service Unavailable"}
 
 
 class ApiError(Exception):
@@ -197,9 +193,13 @@ class App:
             if name not in params:
                 return default
             try:
-                return check(float(params[name]))
+                value = float(params[name])
+            except ValueError:
+                raise ApiError(400, "bad_request", f"{name} is not a number") from None
+            try:
+                return check(value)
             except ValueError as e:
-                raise ApiError(400, "bad_request", str(e) if "must" in str(e) else f"{name} is not a number") from None
+                raise ApiError(400, "bad_request", str(e)) from None
 
         hours = number("hours", config.DEFAULT_HOURS, config.check_hours)
         past = number("past", config.DEFAULT_PAST, config.check_past)
@@ -216,20 +216,25 @@ class App:
             raise ApiError(400, "bad_request", "give place, or lat and lon")
         try:
             lat, lon = float(params["lat"]), float(params["lon"])
-            if not (math.isfinite(lat) and math.isfinite(lon)):
-                raise ValueError("lat and lon must be finite numbers")
-            check_coordinates(lat, lon)
+        except ValueError:
+            raise ApiError(400, "bad_request", "lat and lon must be numbers") from None
+        try:
+            check_coordinates(lat, lon)  # also rejects nan and inf
         except OutOfAreaError as e:
             raise ApiError(422, "outside_area", str(e)) from None
         except ValueError as e:
             raise ApiError(400, "bad_request", str(e)) from None
-        return Place(params.get("name", f"{lat:.4f}, {lon:.4f}")[:100], lat, lon), hours, past
+        return Place.at(lat, lon, params.get("name", "")[:100]), hours, past
 
     # endpoints ---------------------------------------------------------------
-    def rain(self, params):
+    def lookup(self, params):
+        """(place, summary, samples, generated) for a request."""
         place, hours, past = self.request_place(params)
         self.ensure_fresh()
-        summary, samples, generated = self.answer(place, hours, past)
+        return (place, *self.answer(place, hours, past))
+
+    def rain(self, params):
+        place, summary, samples, generated = self.lookup(params)
         x, y = place.lv03_km()
         doc = report.document(place, summary, samples, generated, list(self.source.warnings))
         doc.update(data_version=self.source.version,
@@ -238,14 +243,10 @@ class App:
         return doc
 
     def rain_text(self, params) -> str:
-        place, hours, past = self.request_place(params)
-        self.ensure_fresh()
-        return self.answer(place, hours, past)[0].text + "\n"
+        return self.lookup(params)[1].text + "\n"
 
     def esp(self, params):
-        place, hours, past = self.request_place(params)
-        self.ensure_fresh()
-        summary, _, generated = self.answer(place, hours, past)
+        _, summary, _, generated = self.lookup(params)
         return {**report.compact(summary, generated), "stale": int(self.stale)}
 
     def status(self) -> dict:
@@ -317,7 +318,7 @@ class App:
             body = b""
         log.info("%s %s %d %.0f ms", environ.get("REQUEST_METHOD"), environ.get("PATH_INFO", "")[:60],
                  status, (time.perf_counter() - started) * 1000)
-        start_response(f"{status} {STATUS_TEXT.get(status, '')}".strip(), list(headers.items()))
+        start_response(f"{status} {HTTPStatus(status).phrase}", list(headers.items()))
         return [body]
 
 

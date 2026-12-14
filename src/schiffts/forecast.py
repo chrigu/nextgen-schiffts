@@ -119,10 +119,6 @@ def _types(spell: Spell) -> str:
     return f" ({'partly ' if spell.partly_typed else ''}{', '.join(spell.types)})"
 
 
-def _hours(h: float) -> str:
-    return f"{h:g} h"
-
-
 def summarize(samples: list[Sample], hours: float) -> Summary:
     """The summary for a timeline; `hours` is the forecast window asked for
     (only used in "no rain expected in the next N h")."""
@@ -161,7 +157,7 @@ def summarize(samples: list[Sample], hours: float) -> Summary:
             parts.append(f"Dry. No rain expected until {hhmm(until)} "
                          f"(the forecast ends there).")
         else:
-            parts.append(f"Dry. No rain expected in the next {_hours(hours)}.")
+            parts.append(f"Dry. No rain expected in the next {hours:g} h.")
     if later:
         more = later[0]
         parts.append(f"More rain from {hhmm(more.start)}, peak "

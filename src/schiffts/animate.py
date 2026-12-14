@@ -22,25 +22,19 @@ import shutil
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from zoneinfo import ZoneInfo
 
 from schiffts import __version__
+from schiffts.forecast import TZ
 from schiffts.geo import wgs84_to_lv03_km
-from schiffts.legend import BANDS, band_for, is_dry
+from schiffts.legend import BANDS, band_for, rgb
 from schiffts.source_web import WORKERS, Picture, SourceError, WebSource, select_window
-
-TZ = ZoneInfo("Europe/Zurich")
 
 # Map view in LV03 km: Switzerland plus a small margin.
 VIEW_X0, VIEW_X1 = 480.0, 840.0
 VIEW_Y0, VIEW_Y1 = 72.0, 300.0
 
-# One display colour per band (the radar palette), so measured and forecast frames,
-# which use slightly different colours, look the same.
-PALETTE = {
-    1: "9e849a", 2: "2a00fa", 3: "2a933b", 4: "49ff36", 5: "fcff2d",
-    6: "faca1e", 7: "f87c00", 8: "f70c00", 9: "ac00db",
-}
+# Bands are drawn in their radar colour (`Band.color`), so measured and forecast
+# frames, which use slightly different colours, look the same.
 BACKGROUND = "22272e"
 LABEL_FG = "e6edf3"
 PLACE_FG = "ff3b6b"
@@ -48,18 +42,18 @@ PLACE_FG = "ff3b6b"
 
 # --- rendering ----------------------------------------------------------------
 def fg(hex_color: str) -> str:
-    return f"\x1b[38;2;{int(hex_color[0:2], 16)};{int(hex_color[2:4], 16)};{int(hex_color[4:6], 16)}m"
+    return "\x1b[38;2;{};{};{}m".format(*rgb(hex_color))
 
 
 def bg(hex_color: str) -> str:
-    return f"\x1b[48;2;{int(hex_color[0:2], 16)};{int(hex_color[2:4], 16)};{int(hex_color[4:6], 16)}m"
+    return "\x1b[48;2;{};{};{}m".format(*rgb(hex_color))
 
 
 RESET = "\x1b[0m"
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 # --ascii: one character per band level (index 0 = dry), and the nearest of the
-# 16 standard terminal colours to PALETTE. The characters alone carry the level,
+# 16 standard terminal colours to the radar colours. The characters alone carry the level,
 # so the colours may be approximate (there is no standard orange).
 ASCII_RAMP = " .:-=+*#%@"
 ANSI16 = {1: "90", 2: "34", 3: "32", 4: "92", 5: "93", 6: "33", 7: "91", 8: "31", 9: "95"}
@@ -68,14 +62,12 @@ ASCII_LABEL = {LABEL_FG: "1;37", PLACE_FG: "1;96"}  # label colours in --ascii
 
 def level_of(color: str | None) -> int:
     """Band level of a frame colour: 0 = dry, 1–9 = BANDS."""
-    if is_dry(color):
-        return 0
-    band = band_for(color)  # type: ignore[arg-type]
+    band = None if color is None else band_for(color)
     return band.level if band else 0
 
 
 def display_color(level: int) -> str:
-    return PALETTE.get(level, BACKGROUND)
+    return BANDS[level - 1].color if level else BACKGROUND
 
 
 def strip_ansi(text: str) -> str:
@@ -178,9 +170,7 @@ def legend_ascii() -> str:
 
 
 def legend_line() -> str:
-    parts = []
-    for band in BANDS:
-        parts.append(f"{fg(PALETTE[band.level])}██{RESET} {band.min:g}")
+    parts = [f"{fg(b.color)}██{RESET} {b.min:g}" for b in BANDS]
     return "  ".join(parts) + "  mm/h"
 
 

@@ -19,11 +19,10 @@ from schiffts import __version__, config, report
 from schiffts.config import Config, ConfigError
 from schiffts.forecast import TYPE_RANK, TZ, Summary, hhmm, summarize
 from schiffts.geo import Place, check_coordinates, geocode
-from schiffts.legend import BANDS, COLORS, Band
+from schiffts.legend import BANDS, DRY_BELOW, Band, rgb
 from schiffts.source_web import Sample, SourceError, WebSource
 
 PROG = "schiffts"
-DRY_BELOW = report.DRY_BELOW
 STEPS = (5, 10, 15, 20, 30, 60)  # row steps in minutes
 clock = time.time  # replaced in tests
 
@@ -74,11 +73,6 @@ def make_rows(samples: list[Sample], step_min: int, as_of: int) -> list[Row]:
 
 
 # --- output -------------------------------------------------------------------
-RADAR_COLOR = {}
-for _c, _b in COLORS.items():
-    RADAR_COLOR.setdefault(_b.level, _c)  # first colour per band = the radar colour
-
-
 def use_color(stream) -> bool:
     return stream.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
 
@@ -89,7 +83,7 @@ def bar(band: Band | None, color: bool) -> str:
     text = "▮" * band.level
     if not color:
         return text
-    r, g, b = (int(RADAR_COLOR[band.level][k:k + 2], 16) for k in (0, 2, 4))
+    r, g, b = rgb(band.color)
     return f"\x1b[38;2;{r};{g};{b}m{text}\x1b[0m"
 
 
@@ -151,15 +145,27 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def check_coordinate_args(ap: argparse.ArgumentParser, args) -> None:
+    """Usage rules for --lat, --lon and --name (both parsers have them)."""
+    if (args.lat is None) != (args.lon is None):
+        ap.error("--lat and --lon go together")
+    if args.name is not None and args.lat is None:
+        ap.error("--name goes with --lat/--lon")
+
+
+def coordinate_place(args) -> Place:
+    try:
+        check_coordinates(args.lat, args.lon)
+    except ValueError as e:  # OutOfAreaError is a SourceError and passes
+        raise UsageError(str(e)) from None
+    return Place.at(args.lat, args.lon, args.name)
+
+
 def resolve_place(args, cfg: Config) -> Place:
     if args.place is not None:
         return geocode(args.place)
     if args.lat is not None:
-        try:
-            check_coordinates(args.lat, args.lon)
-        except ValueError as e:
-            raise UsageError(str(e)) from None
-        return Place(args.name or f"{args.lat:.4f}, {args.lon:.4f}", args.lat, args.lon)
+        return coordinate_place(args)
     if cfg.place:
         check_coordinates(cfg.place.lat, cfg.place.lon)
         return cfg.place
@@ -170,12 +176,9 @@ def resolve_place(args, cfg: Config) -> Place:
 def run(argv: list[str]) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
-    if (args.lat is None) != (args.lon is None):
-        ap.error("--lat and --lon go together")
+    check_coordinate_args(ap, args)
     if args.place is not None and args.lat is not None:
         ap.error("use either --place or --lat/--lon")
-    if args.name is not None and args.lat is None:
-        ap.error("--name goes with --lat/--lon")
     try:
         hours = config.check_hours(args.hours) if args.hours is not None else None
         past = config.check_past(args.past) if args.past is not None else None
@@ -243,23 +246,13 @@ def config_main(argv: list[str]) -> int:
 
         if (args.query is None) == (args.lat is None):
             sp.error("give either NAME or --lat/--lon")
-        if (args.lat is None) != (args.lon is None):
-            sp.error("--lat and --lon go together")
-        if args.name is not None and args.lat is None:
-            sp.error("--name goes with --lat/--lon")
+        check_coordinate_args(sp, args)
         cfg = config.load(path)
-        if args.query is not None:
-            place = geocode(args.query)
-        else:
-            try:
-                check_coordinates(args.lat, args.lon)
-            except ValueError as e:
-                sp.error(str(e))
-            place = Place(args.name or f"{args.lat:.4f}, {args.lon:.4f}", args.lat, args.lon)
+        place = geocode(args.query) if args.query is not None else coordinate_place(args)
         config.save(Config(place, cfg.hours, cfg.past), path)
         print(f"Place set to {place.name} ({place.lat:.4f}, {place.lon:.4f}) in {path}")
         return 0
-    except ConfigError as e:
+    except (UsageError, ConfigError) as e:
         print(f"{PROG}: {e}", file=sys.stderr)
         return 2
     except SourceError as e:

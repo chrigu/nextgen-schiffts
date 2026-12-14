@@ -12,22 +12,25 @@ class Band:
     min: float
     max: float | None
     level: int  # 1 = lightest; used for bars and comparisons
+    color: str  # the radar colour, also used to draw the band
 
     def label(self) -> str:
         return f"> {self.min:g} mm/h" if self.max is None else f"{self.min:g}–{self.max:g} mm/h"
 
 
 BANDS = (
-    Band(0.2, 1, 1),
-    Band(1, 2, 2),
-    Band(2, 4, 3),
-    Band(4, 6, 4),
-    Band(6, 10, 5),
-    Band(10, 20, 6),
-    Band(20, 40, 7),
-    Band(40, 60, 8),
-    Band(60, None, 9),
+    Band(0.2, 1, 1, "9e849a"),
+    Band(1, 2, 2, "2a00fa"),
+    Band(2, 4, 3, "2a933b"),
+    Band(4, 6, 4, "49ff36"),
+    Band(6, 10, 5, "fcff2d"),
+    Band(10, 20, 6, "faca1e"),
+    Band(20, 40, 7, "f87c00"),
+    Band(40, 60, 8, "f70c00"),
+    Band(60, None, 9, "ac00db"),
 )
+
+DRY_BELOW = BANDS[0].min  # mm/h
 
 # Radar (measurement) colours, then the INCA forecast colours. The forecast colours
 # match the `legend` list in animation.json (seen 2026-12-09, up to 10–20 mm/h);
@@ -63,7 +66,7 @@ def is_dry(color: str | None) -> bool:
     return color is None or color.lower().lstrip("#") in DRY_COLORS
 
 
-def _rgb(hex_color: str) -> tuple[int, int, int]:
+def rgb(hex_color: str) -> tuple[int, int, int]:
     return tuple(int(hex_color[k:k + 2], 16) for k in (0, 2, 4))  # type: ignore[return-value]
 
 
@@ -78,7 +81,7 @@ def band_for(color: str) -> Band | None:
     if len(c) != 6:
         raise ValueError(f"not a hex colour: {color!r}")
     try:
-        rgb = _rgb(c)
+        target = rgb(c)
     except ValueError:
         raise ValueError(f"not a hex colour: {color!r}") from None
-    return COLORS[min(COLORS, key=lambda k: sum((a - b) ** 2 for a, b in zip(_rgb(k), rgb)))]
+    return COLORS[min(COLORS, key=lambda k: sum((a - b) ** 2 for a, b in zip(rgb(k), target)))]

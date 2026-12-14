@@ -40,6 +40,8 @@ The limit is 60 requests a minute per client (bursts of 20).
 
 ## Setup
 
+No server yet? See [vps-setup.md](vps-setup.md) first.
+
 Assumes Ubuntu 24.04 (Python 3.12), a user with `sudo`, and a hostname whose
 DNS record points at the server. Replace `rain.example.ch` everywhere.
 
@@ -86,11 +88,76 @@ curl -s -o /dev/null -w '%{http_code}\n' "https://rain.example.ch/v1/rain.txt?pl
 curl -s https://rain.example.ch/healthz                                                        # ok
 ```
 
+## Updating
+
+After the first deployment the server runs a copy of the code from a wheel. To ship a change,
+build a new wheel, install it and restart. The token, the service file and Caddy stay as they are.
+
+**The short way**, from the project root on your machine:
+
+```sh
+deploy/update.sh            # or: deploy/update.sh other-ssh-host
+```
+
+It runs the tests (and stops if one fails), builds the wheel, copies it over, installs it as the
+`schiffts` user, restarts the service and prints `active` and `ok` if the new version is up.
+`sudo` on the server asks for your password once per command, so run it from a terminal.
+
+**The same by hand:**
+
+```sh
+# on your machine
+.venv/bin/python -m unittest discover -s tests
+rm -rf dist && .venv/bin/pip wheel --no-deps -w dist .
+scp dist/schiffts-*.whl dev@hetzner-pi:/tmp/
+
+# on the server
+W=schiffts-0.1.0-py3-none-any.whl
+sudo install -d -o schiffts -g schiffts /opt/schiffts/wheels
+sudo install -o schiffts -g schiffts -m 644 /tmp/$W /opt/schiffts/wheels/$W
+sudo -u schiffts /opt/schiffts/venv/bin/pip install --force-reinstall --no-deps "/opt/schiffts/wheels/$W[api]"
+sudo systemctl restart schiffts-api
+systemctl is-active schiffts-api && curl -s localhost:8080/healthz
+```
+
+`--force-reinstall` is needed because the version number in `pyproject.toml` rarely changes;
+without it pip says "already installed". Bump `version` and `__version__` for real releases:
+`/v1/status` shows `version`, so you can check what is running.
+
+**What a restart does:** the service is down for about a second, and the first request after it takes
+0.5–2 s (the frame cache on disk survives). An ESP that polls every 5 minutes won't notice.
+
+**Check it afterwards:**
+
+```sh
+curl -s "https://rain.example.ch/v1/status?token=TOKEN"        # "status": "ok", "version": …
+journalctl -u schiffts-api -n 20 --no-pager                     # no tracebacks
+```
+
+**Roll back:** the old wheels stay in `/opt/schiffts/wheels`, so reinstall the previous one:
+
+```sh
+ls -t /opt/schiffts/wheels
+sudo -u schiffts /opt/schiffts/venv/bin/pip install --force-reinstall --no-deps "/opt/schiffts/wheels/OLD.whl[api]"
+sudo systemctl restart schiffts-api
+```
+
+(Wheels with the same file name overwrite each other. Bump the version if you want to keep both.)
+
+**Other changes**
+
+| Changed | Do |
+|---|---|
+| `deploy/schiffts-api.service` | copy it to `/etc/systemd/system/`, then `sudo systemctl daemon-reload && sudo systemctl restart schiffts-api` |
+| `deploy/Caddyfile` | copy it to `/etc/caddy/Caddyfile`, then `sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy` |
+| The token | see below |
+| The OS | `sudo apt-get update && sudo apt-get upgrade`; `ls /var/run/reboot-required` says if a reboot is needed |
+| waitress | `pip install --upgrade 'waitress>=3'` in the venv, then restart |
+
 ## Operating
 
 - **Logs:** `journalctl -u schiffts-api` (one line per request: method, path, status, time; never the query string).
-- **Update:** build a new wheel, copy it over, `sudo -u schiffts /opt/schiffts/venv/bin/pip install --upgrade --force-reinstall --no-deps '/tmp/schiffts-….whl'`, then `sudo systemctl restart schiffts-api`.
-- **Roll back:** reinstall the previous wheel and restart.
+- **Update / roll back:** see "Updating" above.
 - **Change the token:** edit `/etc/schiffts/api.env`, `sudo systemctl restart schiffts-api`, update the clients.
 - **Monitoring:** point an uptime check at `https://rain.example.ch/healthz`. If `/v1/status` says
   `degraded` for a long time, MeteoSwiss has probably changed its format: run the tests with fresh

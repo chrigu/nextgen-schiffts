@@ -36,6 +36,11 @@ class Place:
     lat: float
     lon: float
 
+    @classmethod
+    def at(cls, lat: float, lon: float, name: str | None = None) -> Place:
+        """A place from coordinates, named by them unless `name` is given."""
+        return cls(name or f"{lat:.4f}, {lon:.4f}", lat, lon)
+
     def lv03_km(self) -> tuple[float, float]:
         return wgs84_to_lv03_km(self.lat, self.lon)
 

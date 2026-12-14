@@ -4,12 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from schiffts.forecast import TYPE_RANK, TZ, Summary
+from schiffts.forecast import TZ, Summary
 from schiffts.geo import Place
-from schiffts.legend import BANDS, Band
+from schiffts.legend import DRY_BELOW, Band
 from schiffts.source_web import Sample
-
-DRY_BELOW = BANDS[0].min  # mm/h
 
 
 def iso(ts: float) -> str:
