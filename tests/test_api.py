@@ -9,10 +9,12 @@ from pathlib import Path
 
 from test_forecast import MIN, T0, timeline
 from test_source_web import LAST_MEAS, Clock, FakeSite
+from test_weather import NOON, Fetch, answer
 
-from schiffts import api
+from schiffts import api, icons
 from schiffts.geo import GeocodeError, Place
 from schiffts.source_web import OutOfAreaError, SourceError, WebSource
+from schiffts.weather import Weather
 
 logging.disable(logging.WARNING)  # the app logs every request
 
@@ -159,6 +161,87 @@ class EspTest(ApiTestCase):
 
     def test_stale_flag(self):
         self.assertEqual(self.esp("...", "..")["stale"], 0)
+
+
+class WeatherTest(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.fetch = Fetch()
+        self.app.weather = Weather(self.fetch, lambda: NOON)
+
+    def test_weather_document(self):
+        status, doc = self.json("/v1/weather", "place=Bern")
+        self.assertEqual(status, 200)
+        self.assertEqual(doc["place"]["name"], "Bern (BE)")
+        self.assertEqual(doc["current"]["condition"], "Overcast")
+        self.assertEqual(doc["current"]["icon_url"], "/icons/weather/overcast.svg")
+        self.assertEqual(doc["current"]["temperature_c"], 6.9)
+        self.assertEqual([d["date"] for d in doc["daily"]], ["2026-12-14", "2026-12-15", "2026-12-16"])
+        self.assertEqual(doc["daily"][1]["icon_url"], "/icons/weather/rain.svg")
+        self.assertEqual((doc["daily"][2]["low_c"], doc["daily"][2]["high_c"]), (-1.2, 2.5))
+        self.assertIn("Open-Meteo", doc["attribution"])
+        self.assertFalse(doc["stale"])
+
+    def test_coordinates_and_night_icon(self):
+        self.fetch.body = answer(code=0, is_day=0)
+        status, doc = self.json("/v1/weather", "lat=46.95&lon=7.44")
+        self.assertEqual(status, 200)
+        self.assertEqual(doc["current"]["icon_url"], "/icons/weather/clear-night.svg")
+        self.assertIn("latitude=46.95", self.fetch.urls[0])
+
+    def test_every_icon_url_is_served(self):
+        _, doc = self.json("/v1/weather", "place=Bern")
+        for url in [doc["current"]["icon_url"]] + [d["icon_url"] for d in doc["daily"]]:
+            status, headers, body = self.get(url, token=False)
+            self.assertEqual((status, headers["Content-Type"]), (200, "image/svg+xml"))
+            self.assertTrue(body.startswith(b"<svg"))
+
+    def test_esp_document_is_integers_with_icon_ids(self):
+        status, doc = self.json("/v1/weather.esp", "place=Bern")
+        self.assertEqual(status, 200)
+        self.assertEqual(doc, {"ic": icons.icon_id("overcast"), "t": 7,
+                               "di": [icons.icon_id(n) for n in ("overcast", "rain", "snow")],
+                               "hi": [10, 8, 2], "lo": [4, 3, -1], "stale": 0})
+
+    def test_stale_flag(self):
+        self.json("/v1/weather", "place=Bern")
+        self.fetch.error = SourceError("down")
+        self.app.weather.clock = lambda: NOON + 20 * 60
+        _, doc = self.json("/v1/weather.esp", "place=Bern")
+        self.assertEqual(doc["stale"], 1)
+
+    def test_provider_failure_is_503(self):
+        self.fetch.error = SourceError("down")
+        status, doc = self.json("/v1/weather", "place=Bern")
+        self.assertEqual((status, doc["error"]["code"]), (503, "weather_unavailable"))
+        self.assertNotIn("down", json.dumps(doc))
+
+    def test_bad_requests_reuse_the_place_rules(self):
+        self.assertEqual(self.json("/v1/weather", "place=Bern&lat=46.9&lon=7.4")[0], 400)
+        self.assertEqual(self.json("/v1/weather", "lat=46.9")[0], 400)
+        self.assertEqual(self.json("/v1/weather", "lat=abc&lon=7.4")[0], 400)
+        self.assertEqual(self.json("/v1/weather", "place=Nowhere")[1]["error"]["code"], "place_not_found")
+        self.assertEqual(self.json("/v1/weather", "place=Wien")[0], 422)
+        self.assertEqual(self.fetch.urls, [])
+
+    def test_needs_a_token_but_icons_do_not(self):
+        self.assertEqual(self.get("/v1/weather", "place=Bern", token=False)[0], 401)
+        self.assertEqual(self.get("/icons/weather/rain.svg", token=False)[0], 200)
+
+    def test_icon_route_serves_only_known_names(self):
+        status, headers, _ = self.get("/icons/weather/rain.svg", method="HEAD", token=False)
+        self.assertEqual((status, headers["Cache-Control"]), (200, "public, max-age=86400"))
+        for path in ("/icons/weather/", "/icons/weather/rain", "/icons/weather/rain.png",
+                     "/icons/weather/../../etc/passwd", "/icons/weather/%2e%2e/x.svg",
+                     "/icons/weather/nope.svg", "/icons/weather/rain.svg/x"):
+            self.assertEqual(self.get(path, token=False)[0], 404, path)
+
+    def test_rain_endpoints_are_unchanged_and_do_not_need_weather(self):
+        self.fetch.error = SourceError("down")
+        self.assertEqual(self.json("/v1/rain", "place=Bern")[0], 200)
+        self.assertEqual(self.json("/v1/esp", "place=Bern")[0], 200)
+        self.assertEqual(self.get("/healthz", token=False)[0], 200)
+        self.assertEqual(self.fetch.urls, [])
 
 
 class ErrorTest(ApiTestCase):

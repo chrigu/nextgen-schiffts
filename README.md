@@ -176,6 +176,7 @@ export SCHIFFTS_API_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urls
 schiffts-api &
 curl "localhost:8080/v1/rain.txt?place=Zürich&token=$SCHIFFTS_API_TOKEN"
 curl "localhost:8080/v1/esp?lat=47.37&lon=8.54&token=$SCHIFFTS_API_TOKEN"
+curl "localhost:8080/v1/weather?place=Zürich&token=$SCHIFFTS_API_TOKEN"   # weather and icon links
 ```
 
 Endpoints, the compact ESP format and how to deploy it on a server with HTTPS:

@@ -12,13 +12,16 @@ It runs as a systemd service behind Caddy, which adds HTTPS.
 ## What it serves
 
 All `/v1` paths need the token (`?token=…` or `Authorization: Bearer …`).
-Only `/healthz` is open.
+Only `/healthz` and the weather icons (`/icons/weather/…`) are open.
 
 | Path | Answer |
 |---|---|
 | `/v1/esp?lat=47.37&lon=8.54` | six integers, ~60 bytes, for a microcontroller (fields below) |
 | `/v1/rain?lat=…&lon=…` or `?place=Zürich` | the `schiffts --json` document, plus `data_version`, `cell`, `stale`, `attribution` |
 | `/v1/rain.txt?…` | the summary line as text |
+| `/v1/weather?place=Zürich` or `?lat=…&lon=…` | current weather and the next three days (today included) with `icon_url` links; see below |
+| `/v1/weather.esp?…` | the same as integers with icon IDs, for a microcontroller |
+| `/icons/weather/NAME.svg` | a weather icon (no token; `NAME` is one of the twelve in `schiffts/icons.py`) |
 | `/v1/status` | state of the data: `ok`, `degraded` (refresh fails or data older than 15 min) or `down` |
 | `/healthz` | 200 if the data is at most 30 min old, otherwise 503 (for uptime monitoring) |
 
@@ -29,7 +32,32 @@ The limit is 60 requests a minute per client (bursts of 20).
 `/v1/esp` fields: `wet` (1 = raining), `lvl` (intensity 0–9), `out` (minutes until it stops, −1 = n/a),
 `in` (minutes until the next rain, −1 = none), `peak` (strongest level of the current or next rain),
 `ty` (0 none, 1 sleet, 2 snow, 3 freezing rain), `stale` (1 = data older than 15 min).
-`deploy/esp32.ino` is a working client.
+`deploy/esp32.ino` is a client for an ESP32 with a Waveshare 4.2" e-paper display (rain and weather; untested on
+hardware). In the Arduino IDE keep it in a folder named `esp32` together with `weather_icons.h`.
+
+### Weather
+
+`/v1/weather` is independent of the radar: the data comes from [Open-Meteo](https://open-meteo.com)
+(free for non-commercial use, attribution is in the response; check their
+[terms](https://open-meteo.com/en/terms) before sharing the service). Only rounded coordinates are sent to
+them. Answers are cached for 15 minutes per ~1 km; if Open-Meteo is down a forecast up to an hour old
+is served with `"stale": true`, otherwise the answer is `503 weather_unavailable`. A cached forecast is
+never used after Swiss midnight. Rain endpoints and `/healthz` do not depend on it.
+
+```sh
+curl "https://rain.example.ch/v1/weather?place=Zürich&token=TOKEN"
+```
+
+`current` and every entry of `daily` have `code` (WMO weather code), `condition` (English text),
+temperatures in °C and `icon_url`, relative to the API origin. Current conditions are modelled, not a
+station measurement, and use night icons after dark.
+
+`/v1/weather.esp` fields: `ic` (icon ID now), `t` (°C now), and three-day arrays `di` (icon IDs), `hi`, `lo`
+(whole °C), plus `stale`. Icon IDs are the position in `icons.NAMES` (0 clear-day, 1 clear-night,
+2 partly-cloudy-day, 3 partly-cloudy-night, 4 overcast, 5 fog, 6 drizzle, 7 rain, 8 showers, 9 sleet,
+10 snow, 11 thunderstorm). The icons are drawn in code (`src/schiffts/icons.py`) and rendered to SVG for the
+web and to 1-bit bitmaps for e-paper. `deploy/weather_icons.h` holds them at 96 and 48 px for the ESP32;
+regenerate it after changing an icon: `python -m schiffts.icons > deploy/weather_icons.h`.
 
 ## Resources
 

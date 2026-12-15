@@ -56,8 +56,10 @@ two days). Example response shape, shortened to one daily entry:
    midnight. On failure serve a still-valid cached result with `stale: true` for
    at most one hour after fetch; otherwise return `503 weather_unavailable`.
    Weather requests do not refresh radar. Rain routes and `/healthz` are unchanged.
-2. **Own the icon links.** Map WMO codes to plain-language labels and a small,
-   openly licensed SVG set bundled with the package. Use day/night variants for
+2. **Own the icon links.** *(Done differently: the icons are original shapes defined in
+   `icons.py` and rendered to SVG and 1-bit bitmaps, so there is nothing to license or
+   bundle. A compact `/v1/weather.esp` with icon IDs and `deploy/weather_icons.h` serve the
+   e-paper display; no PNG route.)* Map WMO codes to plain-language labels and an SVG set. Use day/night variants for
    current conditions where useful and a generic icon for unrecognized codes.
    Serve only known filenames from `/icons/weather/` with cache headers and no
    token; the URLs are relative to the API origin. Keep license notices in the

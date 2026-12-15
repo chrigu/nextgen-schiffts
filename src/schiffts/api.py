@@ -8,6 +8,9 @@ from the MeteoSwiss website (see PLAN-api.md, "Data rights"). Run it with
     GET /v1/rain?place=Zürich                              the same, for a named place
     GET /v1/rain.txt?...                                   the summary line, as text
     GET /v1/esp?...                                        a few integers for a microcontroller
+    GET /v1/weather?place=Zürich | ?lat=..&lon=..          current weather and 3 days, with icon links
+    GET /v1/weather.esp?...                                the same as a few integers (icon IDs)
+    GET /icons/weather/NAME.svg                            a weather icon (no token)
     GET /v1/status                                         state of the data
     GET /healthz                                           200 if the data is fresh (no token)
 
@@ -31,10 +34,11 @@ from http import HTTPStatus
 from typing import Callable
 from urllib.parse import parse_qs
 
-from schiffts import __version__, config, report
+from schiffts import __version__, config, icons, report, weather
 from schiffts.forecast import summarize
 from schiffts.geo import GeocodeError, Place, check_coordinates, geocode
 from schiffts.source_web import OutOfAreaError, SourceError, WebSource
+from schiffts.weather import Weather, WeatherError
 
 log = logging.getLogger("schiffts.api")
 
@@ -85,6 +89,7 @@ class App:
 
     def __init__(self, token: str, source: WebSource | None = None,
                  geocoder: Callable[[str], Place] = geocode,
+                 weather: Weather | None = None,
                  clock: Callable[[], float] = time.time,
                  max_hours: float = MAX_HOURS, per_min: float = 60, burst: int = 20):
         if len(token) < MIN_TOKEN:
@@ -92,6 +97,7 @@ class App:
         self.token = token.encode()
         self.source = source or WebSource()
         self.geocoder, self.clock = geocoder, clock
+        self.weather = weather or Weather(clock=clock)
         self.max_hours = max_hours
         self.limit = RateLimit(per_min, burst, clock)
         self._refresh_lock = threading.Lock()
@@ -189,6 +195,7 @@ class App:
         return addr
 
     def request_place(self, params: dict[str, str]) -> tuple[Place, float, float]:
+        """(place, hours, past) for the rain endpoints."""
         def number(name: str, default: float, check) -> float:
             if name not in params:
                 return default
@@ -205,13 +212,17 @@ class App:
         past = number("past", config.DEFAULT_PAST, config.check_past)
         if hours > self.max_hours:
             raise ApiError(400, "bad_request", f"hours must be at most {self.max_hours:g} on this server")
+        return self.parse_place(params), hours, past
+
+    def parse_place(self, params: dict[str, str]) -> Place:
+        """The place named by `place` or by `lat` and `lon`."""
         if "place" in params:
             if "lat" in params or "lon" in params:
                 raise ApiError(400, "bad_request", "use either place or lat/lon")
             query = params["place"].strip()
             if not query or len(query) > 100:
                 raise ApiError(400, "bad_request", "place must have 1 to 100 characters")
-            return self.place_for(query), hours, past
+            return self.place_for(query)
         if "lat" not in params or "lon" not in params:
             raise ApiError(400, "bad_request", "give place, or lat and lon")
         try:
@@ -224,7 +235,7 @@ class App:
             raise ApiError(422, "outside_area", str(e)) from None
         except ValueError as e:
             raise ApiError(400, "bad_request", str(e)) from None
-        return Place.at(lat, lon, params.get("name", "")[:100]), hours, past
+        return Place.at(lat, lon, params.get("name", "")[:100])
 
     # endpoints ---------------------------------------------------------------
     def lookup(self, params):
@@ -248,6 +259,42 @@ class App:
     def esp(self, params):
         _, summary, _, generated = self.lookup(params)
         return {**report.compact(summary, generated), "stale": int(self.stale)}
+
+    def forecast(self, params):
+        """(place, forecast, stale) for the weather endpoints."""
+        place = self.parse_place(params)
+        try:
+            forecast, stale = self.weather.forecast(place.lat, place.lon)
+        except WeatherError as e:
+            log.warning("weather unavailable: %s", e)
+            raise ApiError(503, "weather_unavailable", "no weather forecast available") from None
+        return place, forecast, stale
+
+    def weather_doc(self, params):
+        place, f, stale = self.forecast(params)
+        cur = f.current
+        text, icon = weather.describe(cur.code, cur.night)
+        return {
+            "place": {"name": place.name, "lat": place.lat, "lon": place.lon},
+            "current": {"valid_at": cur.valid_at.isoformat(), "code": cur.code, "condition": text,
+                        "temperature_c": cur.temperature, "icon_url": icon_url(icon)},
+            "daily": [{"date": d.date.isoformat(), "code": d.code,
+                       "condition": weather.describe(d.code)[0], "low_c": d.low, "high_c": d.high,
+                       "icon_url": icon_url(weather.describe(d.code)[1])} for d in f.days],
+            "attribution": weather.ATTRIBUTION, "stale": stale,
+        }
+
+    def weather_esp(self, params):
+        """Integers only. ic/di are icon IDs (see icons.NAMES): now, and per day.
+        t temperature now; hi/lo per day, rounded to whole degrees."""
+        _, f, stale = self.forecast(params)
+        cur = f.current
+        return {"ic": icons.icon_id(weather.describe(cur.code, cur.night)[1]),
+                "t": round(cur.temperature),
+                "di": [icons.icon_id(weather.describe(d.code)[1]) for d in f.days],
+                "hi": [round(d.high) for d in f.days],
+                "lo": [round(d.low) for d in f.days],
+                "stale": int(stale)}
 
     def status(self) -> dict:
         self.ensure_fresh()
@@ -282,6 +329,8 @@ class App:
         if path == "/healthz":
             ok = self.healthy()
             return (200 if ok else 503), "text/plain; charset=utf-8", (b"ok\n" if ok else b"no recent data\n"), {}
+        if path.startswith("/icons/weather/"):
+            return self.icon(path[len("/icons/weather/"):])
         if not path.startswith("/v1/"):
             raise ApiError(404, "not_found", f"no such path: {path[:50]}")
         params = {k: v[0] for k, v in parse_qs(query, keep_blank_values=True).items()}
@@ -296,9 +345,21 @@ class App:
             return 200, "text/plain; charset=utf-8", self.rain_text(params).encode(), {}
         if path == "/v1/esp":
             return 200, "application/json", dumps(self.esp(params)), {}
+        if path == "/v1/weather":
+            return 200, "application/json", dumps(self.weather_doc(params), indent=2), {}
+        if path == "/v1/weather.esp":
+            return 200, "application/json", dumps(self.weather_esp(params)), {}
         if path == "/v1/status":
             return 200, "application/json", dumps(self.status(), indent=2), {"Cache-Control": "no-store"}
         raise ApiError(404, "not_found", f"no such path: {path[:50]}")
+
+    @staticmethod
+    def icon(filename: str) -> tuple[int, str, bytes, dict]:
+        name = filename.removesuffix(".svg")
+        if not filename.endswith(".svg") or name not in icons.NAMES:  # only known names
+            raise ApiError(404, "not_found", "no such icon")
+        return (200, "image/svg+xml", icons.svg(name).encode(),
+                {"Cache-Control": "public, max-age=86400"})
 
     def __call__(self, environ, start_response):
         started = time.perf_counter()
@@ -320,6 +381,10 @@ class App:
                  status, (time.perf_counter() - started) * 1000)
         start_response(f"{status} {HTTPStatus(status).phrase}", list(headers.items()))
         return [body]
+
+
+def icon_url(name: str) -> str:
+    return f"/icons/weather/{name}.svg"
 
 
 def dumps(doc, indent: int | None = None) -> bytes:
