@@ -192,3 +192,4 @@ The tests need no network. `tests/fixtures/` holds real frames; to capture new
 ones (for example after a format change), run
 `schiffts --dump-frames DIR` and copy what you need from `DIR`.
 `PLAN.md` describes the data format and the design decisions.
+[docs/glossary.md](docs/glossary.md) explains the terms used in the code and docs.
